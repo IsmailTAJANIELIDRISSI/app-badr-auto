@@ -2553,7 +2553,8 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                 )
                 sauvegarder_link.click()
                 print("      ✓ Bouton 'SAUVEGARDER' cliqué (via ID)")
-            
+            ED_SAVE_CLICKED['value'] = True  # un ED est désormais enregistré dans BADR
+
             time.sleep(3)  # Attendre la sauvegarde
             print("      ✓ Etat de Dépotage sauvegardé")
             
@@ -3525,6 +3526,32 @@ def get_dum_lots_for_partial(partial_data, partial_config=None):
             'p_brut': round(dum_weight, 2)  # exact (kg à 2 décimales) — pas d'arrondi au dixième
         })
     return dum_lots
+
+# Phase 1, LTA partiel: nombre max de tentatives par partiel, et indicateur
+# "SAUVEGARDER a été cliqué pendant la tentative en cours" (un ED est alors enregistré
+# dans BADR: une nouvelle tentative automatique créerait un doublon).
+MAX_PARTIAL_ED_ATTEMPTS = 3
+ED_SAVE_CLICKED = {'value': False}
+
+def recover_browser_to_home(driver):
+    """Après une erreur: accepte une alerte éventuellement ouverte (ex: 'Les modifications
+    apportées à cette section peuvent être perdues. Voulez-vous continuer ?'), sort de
+    l'iframe et revient à l'accueil BADR."""
+    for _ in range(3):
+        try:
+            alert = driver.switch_to.alert
+            print(f"      ✓ Alerte fermée: {alert.text[:80]}")
+            alert.accept()
+            time.sleep(1)
+        except Exception:
+            break
+    try:
+        driver.switch_to.default_content()
+        driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
+        time.sleep(3)
+        print("      ✓ Retour à l'accueil")
+    except Exception as e:
+        print(f"      ⚠️  Retour accueil: {e}")
 
 def get_blocage_partial_number(partial_config):
     """
@@ -6314,7 +6341,8 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 )
                 sauvegarder_link.click()
                 print("      ✓ Bouton 'SAUVEGARDER' cliqué (via ID)")
-            
+            ED_SAVE_CLICKED['value'] = True  # un ED est désormais enregistré dans BADR
+
             time.sleep(3)  # Attendre la sauvegarde
             print("      ✓ Etat de Dépotage sauvegardé")
             
@@ -7987,6 +8015,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                 EC.element_to_be_clickable((By.XPATH, "//a[contains(@class, 'ui-menuitem-link')]//span[text()='SAUVEGARDER']/parent::a"))
             )
             sauvegarder_link.click()
+            ED_SAVE_CLICKED['value'] = True  # un ED est désormais enregistré dans BADR
             print("   ✓ Bouton 'SAUVEGARDER' cliqué")
             time.sleep(3)
         except Exception as e:
@@ -12286,20 +12315,58 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
                 if partial_type == 'exception':
                     print(f"   ⚠️  Cas d'exception: DUM 1 ajusté (partiels {smallest_partial_nums_cfg} déduits)")
 
-                if partial_num == blocage_partial_number:
-                    # Partiel fusionné avec le blocage: l'ED existe déjà → MODIFICATION
-                    if not process_blocage_partial_ed(driver, lta_folder_path, partial_config, partial_num, blocage_info):
-                        print(f"\n❌ Échec modification ED blocage (partiel {partial_num})")
-                        all_success = False
-                        continue
+                # Un partiel en échec est RETENTÉ tout de suite (on ne passe pas au partiel
+                # suivant tant qu'il n'est pas fait), au plus MAX_PARTIAL_ED_ATTEMPTS fois —
+                # sauf si la tentative a déjà cliqué SAUVEGARDER: un ED est alors enregistré
+                # dans BADR et une nouvelle tentative créerait un doublon.
+                is_blocage_partial = (partial_num == blocage_partial_number)
+                partial_ok = False
+                for attempt in range(1, MAX_PARTIAL_ED_ATTEMPTS + 1):
+                    if attempt > 1:
+                        print(f"\n{'='*70}")
+                        print(f"🔁 NOUVELLE TENTATIVE PARTIEL {partial_num} ({attempt}/{MAX_PARTIAL_ED_ATTEMPTS})")
+                        print(f"{'='*70}")
+                        recover_browser_to_home(driver)
+                        # Checkpoint relu sur disque: si l'ED a quand même été validé, ne pas le refaire
+                        fresh_partial = find_partial_by_number(get_lta_partial_info(parent_dir, lta_name) or {}, partial_num)
+                        if fresh_partial and (fresh_partial.get('ds_validated') or fresh_partial.get('signed_series')):
+                            print(f"   ✓ ED du partiel {partial_num} déjà validé (checkpoint) — pas de nouvelle tentative")
+                            partial_ok = True
+                            break
+
+                    ED_SAVE_CLICKED['value'] = False
+                    if is_blocage_partial:
+                        # Partiel fusionné avec le blocage: l'ED existe déjà → MODIFICATION
+                        partial_ok = process_blocage_partial_ed(driver, lta_folder_path, partial_config, partial_num, blocage_info)
+                    else:
+                        # Create ED for this partial
+                        partial_ok = create_etat_depotage_partial(driver, lta_folder_path, partial_config, partial_num)
+                    if partial_ok:
+                        break
+
+                    print(f"\n❌ Échec {'modification ED blocage' if is_blocage_partial else 'création ED'} "
+                          f"partiel {partial_num} (tentative {attempt}/{MAX_PARTIAL_ED_ATTEMPTS})")
+                    if ED_SAVE_CLICKED['value']:
+                        print(f"   ⚠️  L'ED a été SAUVEGARDÉ dans BADR mais pas validé — pas de nouvelle tentative "
+                              f"automatique (risque de doublon).")
+                        print(f"   👉 Vérifiez / validez cet ED (DS {partial['ds_serie']} {partial['ds_cle']}) dans BADR.")
+                        break
+
+                if not partial_ok:
+                    if ED_SAVE_CLICKED['value']:
+                        print(f"\n❌ Partiel {partial_num} NON TERMINÉ (ED sauvegardé, non validé) — passage au partiel suivant."
+                              f"\n   ⚠️  Ne relancez PAS la Phase 1 pour ce partiel avant d'avoir vérifié cet ED dans BADR "
+                              f"(une relance créerait un 2e ED).")
+                    else:
+                        print(f"\n❌ Partiel {partial_num} NON TRAITÉ — passage au partiel suivant "
+                              f"(relancez la Phase 1: les partiels déjà faits seront ignorés)")
+                    all_success = False
+                    recover_browser_to_home(driver)
+                    continue
+
+                if is_blocage_partial:
                     print(f"\n✅ ED Blocage modifié avec succès (partiel {partial_num})!")
                 else:
-                    # Create ED for this partial
-                    if not create_etat_depotage_partial(driver, lta_folder_path, partial_config, partial_num):
-                        print(f"\n❌ Échec création ED partiel {partial_num}")
-                        all_success = False
-                        continue
-
                     print(f"\n✅ ED Partiel {partial_num} créé avec succès!")
                 
                 # Return to home after each partial

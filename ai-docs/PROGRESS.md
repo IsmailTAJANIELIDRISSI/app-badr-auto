@@ -4,6 +4,20 @@ _Populated as we work. Each entry = problem + solution + files changed._
 
 ---
 
+## 2026-11-09 — Phase 1 partiel: un partiel en échec est retenté avant de passer au suivant
+
+**Problème:** LTA 72-73789111 (2 partiels). Le partiel 1 a échoué: "E13560: Référence incomplète" au 1er essai de référence, puis élément périmé, puis alerte "Les modifications apportées à cette section peuvent être perdues" à l'onglet Quantités. Phase 1 est passée directement au partiel 2 et a laissé le partiel 1 non fait.
+
+**Solution (`badr_login_test.py`, `process_lta_folder_ed_only`):**
+- Un partiel en échec est retenté immédiatement, jusqu'à `MAX_PARTIAL_ED_ATTEMPTS` = 3 fois, avant de passer au partiel suivant. S'applique à la création ET à la modification de l'ED blocage.
+- Avant chaque nouvelle tentative, `recover_browser_to_home` accepte l'alerte éventuellement ouverte, sort de l'iframe et revient à l'accueil. Le checkpoint est relu sur disque: si l'ED a quand même été validé, pas de nouvelle tentative.
+- Garde-fou anti-doublon: `ED_SAVE_CLICKED` passe à True dès que SAUVEGARDER est cliqué (`create_etat_depotage_partial`, MED.7 de `modify_etat_depotage_for_blocage`, ED standard). Si une tentative échoue APRÈS la sauvegarde, un ED est déjà enregistré dans BADR: pas de nouvelle tentative automatique, message pour le vérifier, et consigne de ne pas relancer la Phase 1 pour ce partiel.
+- Après 3 échecs, ou après un échec post-sauvegarde: passage au partiel suivant, résultat global en erreur.
+
+**Vérifié** par simulation (BADR remplacé par des stubs): échec puis succès → 2 tentatives puis partiel 2; échec après SAUVEGARDER → aucune nouvelle tentative + avertissement; 3 échecs → 3 tentatives puis partiel 2. Non testé en live BADR.
+
+---
+
 ## 2026-11-04 — Re-sauvegarder la config partielle effaçait ds_validated / signed_series
 
 **Problème:** Phase 2 affichait "Aucun DS validé ou série signée trouvé pour les partiels" et sautait tout le Préapurement DS, alors qu'au run précédent le partiel 1 avait `ds_validated: 5986V` et `signed_series: 5278 T`. Cause: `_save_config` du dialogue reconstruit chaque partiel à partir du formulaire et ne recopiait pas ces deux champs. Re-sauvegarder via "Configurer" (ex: pour corriger la référence aéroport "24") effaçait donc le checkpoint Phase 1 et la série signée. Conséquences: Phase 1 refaisait l'ED, Phase 2 sautait le Préapurement.
