@@ -2917,6 +2917,52 @@ def _strip_arabic(text):
     return text
 
 
+def fix_tiny_poids_net_values(file_path, column_letter='O'):
+    """Column O (Poids net Article), from row 2 to the last row: BADR refuses weights with
+    3 or more zeros after the decimal point (0.000x). Remove zeros until only 2 are left:
+    0.0004123 -> 0.004123, 0.00004 -> 0.004. Values 0.00x and above are untouched.
+    Text cells written with a comma ("0,0004") stay text with a comma.
+
+    Returns:
+        int: number of cells corrected
+    """
+    from decimal import Decimal, InvalidOperation
+    from openpyxl.utils import column_index_from_string
+
+    col = column_index_from_string(column_letter)
+    wb = load_workbook(file_path)
+    ws = wb.active
+    fixed = 0
+    try:
+        for row_idx in range(2, ws.max_row + 1):
+            cell = ws.cell(row_idx, col)
+            raw = cell.value
+            if raw is None or isinstance(raw, bool):
+                continue
+            is_text = isinstance(raw, str)
+            text = str(raw).strip().replace(',', '.') if is_text else repr(raw)
+            try:
+                value = Decimal(text)
+            except (InvalidOperation, ValueError):
+                continue
+            if not (Decimal('0') < value < Decimal('0.001')):
+                continue
+            new_value = value
+            while new_value < Decimal('0.001'):
+                new_value = new_value.scaleb(1)  # one zero removed (x10), digits kept as-is
+            new_text = format(new_value.normalize(), 'f')
+            if is_text:
+                cell.value = new_text.replace('.', ',') if ',' in str(raw) else new_text
+            else:
+                cell.value = float(new_text)
+            fixed += 1
+            print(f"      ✏️  {column_letter}{row_idx}: {raw} → {cell.value} (BADR refuse 0,000…)")
+        if fixed:
+            wb.save(file_path)
+    finally:
+        wb.close()
+    return fixed
+
 def validate_and_correct_article_values(file_path):
     """Validate and correct article values to ensure no value exceeds 499 MAD
     
@@ -3380,6 +3426,11 @@ def process_directory(dir_path, directory_name):
         if not os.path.basename(sheet_file).startswith('~$'):
             print(f"    Checking: {os.path.basename(sheet_file)}")
             validate_and_correct_article_values(sheet_file)
+            # Column O (Poids net Article): no more than 2 zeros after the decimal point
+            try:
+                fix_tiny_poids_net_values(sheet_file, 'O')
+            except Exception as e:
+                print(f"      ⚠️  Vérification colonne O (Poids net) impossible: {e}")
     
     rename_sheet_pdfs(dir_path, directory_name)
     rename_excel_files(dir_path, mawb_number)

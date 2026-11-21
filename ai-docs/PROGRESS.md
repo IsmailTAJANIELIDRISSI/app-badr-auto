@@ -4,6 +4,21 @@ _Populated as we work. Each entry = problem + solution + files changed._
 
 ---
 
+## 2026-11-21 — Préparation: colonne O (Poids net Article) des Sheet*.xlsx — pas plus de 2 zéros après la virgule
+
+**Problème:** BADR refuse un poids net article du type `0,000x` (3 zéros ou plus après la virgule). Les valeurs `0,00x` sont acceptées.
+
+**Solution (`script_all_fuzy_match.py`):** nouvelle fonction `fix_tiny_poids_net_values(file_path, 'O')`, appelée pour chaque `Sheet*.xlsx` dans l'étape "Validating article values in Sheet files", juste après `validate_and_correct_article_values`.
+- Parcourt O2 → dernière ligne. Toute valeur `0 < v < 0,001` perd des zéros (×10, chiffres conservés) jusqu'à `≥ 0,001`: `0,0004123 → 0,004123`, `0,00004 → 0,004`.
+- Les nombres restent des nombres. Le texte avec virgule (`"0,00045"`) reste du texte avec virgule (`"0,0045"`).
+- Vides, 0, texte non numérique et valeurs ≥ 0,001: inchangés. Chaque correction est affichée (`✏️ O5: 0.0004123 → 0.004123`). Une erreur sur un fichier n'arrête pas la préparation.
+
+**Vérifié** sur un Sheet de test (valeurs de l'exemple + cas limites): seules les valeurs `0,000x` sont modifiées.
+
+**Files:** `script_all_fuzy_match.py`.
+
+---
+
 ## 2026-11-09 — Phase 1 partiel: un partiel en échec est retenté avant de passer au suivant
 
 **Problème:** LTA 72-73789111 (2 partiels). Le partiel 1 a échoué: "E13560: Référence incomplète" au 1er essai de référence, puis élément périmé, puis alerte "Les modifications apportées à cette section peuvent être perdues" à l'onglet Quantités. Phase 1 est passée directement au partiel 2 et a laissé le partiel 1 non fait.
