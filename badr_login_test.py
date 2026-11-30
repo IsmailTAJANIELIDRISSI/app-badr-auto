@@ -1158,6 +1158,139 @@ def read_ed_lots_table(driver):
     return {'lots': lots, 'has_contenants_col': has_cont, 'has_poids_col': has_poids}
 
 
+def _accept_open_alerts(driver, max_alerts=3):
+    """Accepte les alertes JS ouvertes (ex: 'Les modifications apportées à cette section
+    peuvent être perdues. Voulez-vous continuer ?'). Retourne le nombre d'alertes acceptées."""
+    accepted = 0
+    for _ in range(max_alerts):
+        try:
+            alert = driver.switch_to.alert
+            text = alert.text
+            alert.accept()
+            accepted += 1
+            print(f"         ✓ Alerte acceptée: {text[:80]}")
+            time.sleep(1)
+        except Exception:
+            break
+    return accepted
+
+
+def _ensure_in_ed_iframe(driver):
+    """Se placer dans l'iframe qui contient les onglets de l'ED (mainTab), sans recharger la page."""
+    try:
+        if driver.find_elements(By.CSS_SELECTOR, "a[href='#mainTab:tab4']"):
+            return True
+    except Exception:
+        pass
+    try:
+        driver.switch_to.default_content()
+        frames = driver.find_elements(By.ID, "iframeMenu") or driver.find_elements(By.TAG_NAME, "iframe")
+        if frames:
+            driver.switch_to.frame(frames[0])
+            time.sleep(1)
+        return bool(driver.find_elements(By.CSS_SELECTOR, "a[href='#mainTab:tab4']"))
+    except Exception:
+        return False
+
+
+def _delete_lot_by_reference(driver, wait, lot_reference):
+    """
+    Onglet LTA: supprime le lot dont la référence est EXACTEMENT lot_reference (toutes les
+    pages). Sert à retirer un lot à moitié créé (en-tête validé, ligne manquante) avant de
+    le recréer, pour ne pas avoir deux lots avec la même référence. Retourne True si supprimé.
+    """
+    try:
+        first_btn = driver.find_element(By.CSS_SELECTOR, "span.ui-paginator-first")
+        if "ui-state-disabled" not in (first_btn.get_attribute("class") or ""):
+            first_btn.click()
+            time.sleep(2)
+    except Exception:
+        pass
+    for _page in range(50):
+        rows = []
+        for sel in _ED_LOT_ROW_SELECTORS:
+            rows = driver.find_elements(By.CSS_SELECTOR, sel)
+            if rows:
+                break
+        for row in rows:
+            try:
+                cells = row.find_elements(By.TAG_NAME, "td")
+                if len(cells) < 3 or cells[2].text.strip() != lot_reference:
+                    continue
+                cells[0].find_element(By.TAG_NAME, "a").click()
+                time.sleep(2)
+                wait.until(EC.element_to_be_clickable((By.ID, "mainTab:btn_supprimer_lot"))).click()
+                time.sleep(3)
+                _accept_open_alerts(driver)
+                print(f"         🗑️  Lot incomplet {lot_reference} supprimé (il va être recréé)")
+                return True
+            except Exception as e:
+                print(f"         ⚠️  Suppression du lot incomplet {lot_reference} impossible: {e}")
+                return False
+        try:
+            next_btn = driver.find_element(By.CSS_SELECTOR, "span.ui-paginator-next")
+            if "ui-state-disabled" in (next_btn.get_attribute("class") or ""):
+                break
+            next_btn.click()
+            time.sleep(2)
+        except Exception:
+            break
+    return False
+
+
+def recover_ed_lot_form(driver, wait, lot_reference=None):
+    """
+    Après une erreur pendant la création d'un lot (ex: 'stale element' à la saisie ICE):
+    reste sur la MÊME déclaration — pas de refresh, pas de retour à l'accueil (un refresh de
+    BADR fait perdre la déclaration en cours et ramène à l'accueil).
+      1. accepte les alertes ouvertes, se replace dans l'iframe de l'ED;
+      2. onglet Quantités puis onglet LTA (réinitialise le formulaire du lot);
+      3. si le lot en cours (lot_reference) a déjà été enregistré à moitié, le supprime;
+      4. attend que le bouton 'Nouveau' lot soit cliquable.
+    Retourne True si le bouton 'Nouveau' lot est disponible.
+    """
+    print("      🔧 Récupération sur la même déclaration (Quantités → LTA), sans rafraîchir la page...")
+    _accept_open_alerts(driver)
+    if not _ensure_in_ed_iframe(driver):
+        print("         ⚠️  Onglets de l'ED introuvables")
+        return False
+
+    for tab_id, label in (('mainTab:tab3', 'Quantités'), ('mainTab:tab4', 'LTA')):
+        try:
+            try:
+                wait_for_ui_blocker_disappear(driver, timeout=10)
+            except Exception:
+                _accept_open_alerts(driver)
+            link = driver.find_element(By.CSS_SELECTOR, f"a[href='#{tab_id}']")
+            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", link)
+            try:
+                link.click()
+            except Exception:
+                driver.execute_script("arguments[0].click();", link)
+            time.sleep(1.5)
+            _accept_open_alerts(driver)
+            try:
+                wait_for_ui_blocker_disappear(driver, timeout=10)
+            except Exception:
+                _accept_open_alerts(driver)
+            print(f"         ✓ Onglet {label}")
+        except Exception as e:
+            print(f"         ⚠️  Onglet {label}: {e}")
+            _accept_open_alerts(driver)
+
+    if lot_reference:
+        _delete_lot_by_reference(driver, wait, lot_reference)
+
+    try:
+        WebDriverWait(driver, 10).until(
+            EC.element_to_be_clickable((By.XPATH, "//button[contains(@name, 'btn_new_lot')]")))
+        print("         ✓ Bouton 'Nouveau' lot disponible")
+        return True
+    except Exception:
+        print("         ⚠️  Bouton 'Nouveau' lot non disponible après récupération")
+        return False
+
+
 def fix_ed_quantites(driver, wait, target_poids=None, target_contenants=None):
     """
     Onglet Quantités de l'ED ouvert: corrige 'Poids brut total (Kg)' et 'Nombre total
@@ -1983,7 +2116,10 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                 if retry_attempt > 0:
                     print(f"\n   🔄 RETRY lot {dum_index} - Tentative {retry_attempt + 1}/{MAX_LOT_RETRIES}...")
                     time.sleep(2)  # Pause before retry
-                
+                # Référence du lot de CETTE tentative (None tant qu'elle n'est pas calculée):
+                # utilisée par recover_ed_lot_form pour ne supprimer que ce lot-ci, jamais le précédent.
+                lot_reference = None
+
                 try:  # Outer try for entire lot creation with retry
                     print(f"\n   🔹 Création lot {dum_index}/{len(dum_lots_data)} ({dum_data['dum_name']})...")
             
@@ -2506,23 +2642,14 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                             
                         elif is_selenium_error_bool:
                             print(f"      ⚠️ Erreur Selenium détectée: {error_message}")
-                            print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - Le lot sera recréé...")
-                            # For Selenium errors, stabilize but stay in iframe
-                            try:
-                                wait_for_ui_blocker_disappear(driver, timeout=5)
-                                time.sleep(1)
-                            except:
-                                pass
+                            print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - même déclaration, sans refresh...")
+                            recover_ed_lot_form(driver, wait, lot_reference)
                             continue  # Retry the lot in while loop
                         else:
-                            # Unknown error type - treat cautiously
+                            # Unknown error type - same recovery, on the same declaration
                             print(f"      ⚠️ Erreur inconnue: {error_message}")
-                            print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES}...")
-                            try:
-                                wait_for_ui_blocker_disappear(driver, timeout=5)
-                                time.sleep(1)
-                            except:
-                                pass
+                            print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - même déclaration, sans refresh...")
+                            recover_ed_lot_form(driver, wait, lot_reference)
                             continue  # Retry the lot in while loop
                     else:
                         # Max retries reached
@@ -5497,7 +5624,10 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 if retry_attempt > 0:
                     print(f"\n   🔄 RETRY lot {dum_index} - Tentative {retry_attempt + 1}/{MAX_LOT_RETRIES}...")
                     time.sleep(2)  # Pause before retry
-                
+                # Référence du lot de CETTE tentative (None tant qu'elle n'est pas calculée):
+                # utilisée par recover_ed_lot_form pour ne supprimer que ce lot-ci, jamais le précédent.
+                lot_reference = None
+
                 try:  # Outer try for entire lot creation with retry
                         print(f"\n   🔹 Création du lot {dum_index}/{len(dum_lots_data)} ({dum_data['dum_name']})...")
                         
@@ -6268,43 +6398,16 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             
                         elif is_selenium_error_bool:
                             print(f"      ⚠️ Erreur Selenium détectée: {error_message}")
-                            print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - Stabilisation iframe...")
-                            # For Selenium errors: switch out of iframe, wait for page stability,
-                            # then navigate back to the ED lot list page so btn_new_lot is visible again
-                            try:
-                                driver.switch_to.default_content()
-                                wait_for_ui_blocker_disappear(driver, timeout=5)
-                                time.sleep(1)
-                                # Navigate back to current page to restore the lot list
-                                driver.refresh()
-                                time.sleep(3)
-                                wait_for_ui_blocker_disappear(driver, timeout=10)
-                                # Return to iframe
-                                iframe = wait.until(EC.presence_of_element_located((By.TAG_NAME, "iframe")))
-                                driver.switch_to.frame(iframe)
-                                time.sleep(1)
-                            except:
-                                pass
+                            print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - même déclaration, sans refresh...")
+                            # PAS de driver.refresh(): BADR perd la déclaration et revient à l'accueil.
+                            recover_ed_lot_form(driver, wait, lot_reference)
                             # Le lot sera recréé automatiquement (clic "Nouveau" dans le while loop)
                             continue  # Retry the lot in while loop
                         else:
-                            # Unknown error type - retry with iframe stabilization
+                            # Unknown error type - same recovery, on the same declaration
                             print(f"      ⚠️ Erreur inconnue: {error_message}")
-                            print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES}...")
-                            try:
-                                driver.switch_to.default_content()
-                                wait_for_ui_blocker_disappear(driver, timeout=5)
-                                time.sleep(1)
-                                # Navigate back to current page to restore the lot list
-                                driver.refresh()
-                                time.sleep(3)
-                                wait_for_ui_blocker_disappear(driver, timeout=10)
-                                # Return to iframe
-                                iframe = wait.until(EC.presence_of_element_located((By.TAG_NAME, "iframe")))
-                                driver.switch_to.frame(iframe)
-                                time.sleep(1)
-                            except:
-                                pass
+                            print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - même déclaration, sans refresh...")
+                            recover_ed_lot_form(driver, wait, lot_reference)
                             # Le lot sera recréé automatiquement (clic "Nouveau" dans le while loop)
                             continue  # Retry the lot in while loop
                     else:
@@ -7345,7 +7448,10 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                 if retry_attempt > 0:
                     print(f"\n   🔄 RETRY lot {dum_index} - Tentative {retry_attempt + 1}/{MAX_LOT_RETRIES}...")
                     time.sleep(2)  # Pause before retry
-                
+                # Référence du lot de CETTE tentative (None tant qu'elle n'est pas calculée):
+                # utilisée par recover_ed_lot_form pour ne supprimer que ce lot-ci, jamais le précédent.
+                lot_reference = None
+
                 try:  # Outer try for entire lot creation with retry
                     print(f"\n   🔹 Création lot {dum_index}/{len(dum_lots_data)} ({dum_data['dum_name']})...")
             
@@ -7970,32 +8076,17 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             
                         elif is_selenium_error_bool:
                             print(f"      ⚠️ Erreur Selenium détectée: {error_message}")
-                            print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - Recréation du lot...")
+                            print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - même déclaration, sans refresh...")
                             reuse_current_lot_form = False
-                            # For Selenium errors early in lot creation, recreate the lot
-                            try:
-                                driver.switch_to.default_content()
-                                time.sleep(1)
-                                # Re-enter iframe for next attempt
-                                iframe = WebDriverWait(driver, 10).until(
-                                    EC.presence_of_element_located((By.CSS_SELECTOR, "iframe.w-full.h-screen"))
-                                )
-                                driver.switch_to.frame(iframe)
-                                time.sleep(1)
-                            except:
-                                pass
+                            recover_ed_lot_form(driver, wait, lot_reference)
                             continue  # Retry the lot in while loop
-                        
+
                         else:
-                            # Unknown error - retry with general recovery
+                            # Unknown error - same recovery, on the same declaration
                             print(f"      ⚠️ Erreur inconnue: {error_message}")
-                            print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES}...")
+                            print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - même déclaration, sans refresh...")
                             reuse_current_lot_form = False
-                            try:
-                                wait_for_ui_blocker_disappear(driver, timeout=5)
-                                time.sleep(1)
-                            except:
-                                pass
+                            recover_ed_lot_form(driver, wait, lot_reference)
                             continue  # Retry the lot in while loop
                     
                     else:

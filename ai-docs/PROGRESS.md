@@ -4,6 +4,25 @@ _Populated as we work. Each entry = problem + solution + files changed._
 
 ---
 
+## 2026-11-30 — Création des lots: erreur → reprise sur la MÊME déclaration (plus de refresh / accueil)
+
+**Problème:** lot 15/21 d'un ED standard: "stale element reference" à la saisie ICE. Le retry faisait `driver.refresh()`; BADR perd alors la déclaration en cours et revient à l'accueil. Les tentatives 2/3 et 3/3 échouaient donc sur "Nouveau" lot, et tout l'ED était perdu (restart complet). Les deux autres flux avaient le même défaut, sous une autre forme:
+- ED partiel: ré-entrée dans une iframe `iframe.w-full.h-screen` qui n'existe pas dans BADR (l'iframe est `iframeMenu`);
+- modification ED blocage: simple attente, formulaire du lot toujours à moitié ouvert.
+
+**Solution (`badr_login_test.py`):** nouveau `recover_ed_lot_form(driver, wait, lot_reference)`, appelé pour les erreurs Selenium et inconnues dans les 3 flux de création de lots (`create_etat_depotage`, `create_etat_depotage_partial`, `modify_etat_depotage_for_blocage`):
+1. accepte les alertes ouvertes ("Les modifications apportées à cette section peuvent être perdues…");
+2. se replace dans l'iframe de l'ED (`iframeMenu`) si besoin, sans recharger la page;
+3. onglet Quantités puis onglet LTA, ce qui réinitialise le formulaire du lot;
+4. si le lot de CETTE tentative a déjà été enregistré à moitié (en-tête validé), le supprime avant de le recréer (pas de doublon de référence). `lot_reference` est remis à `None` au début de chaque tentative: le lot précédent, terminé, n'est jamais touché;
+5. attend que "Nouveau" lot soit cliquable, puis la boucle de retry recrée le lot.
+
+Les branches "erreur champ / validation" ne changent pas.
+
+**Vérifié** (Edge headless, maquette de la page ED dans `iframeMenu` + alerte de confirmation + 15 lots): départ hors iframe → alerte acceptée, Quantités → LTA, lot `/15` à moitié créé supprimé, `/14` intact, "Nouveau" disponible, toujours sur la même page; sans référence → rien supprimé. Non testé en live BADR.
+
+---
+
 ## 2026-11-21 — Préparation: colonne O (Poids net Article) des Sheet*.xlsx — pas plus de 2 zéros après la virgule
 
 **Problème:** BADR refuse un poids net article du type `0,000x` (3 zéros ou plus après la virgule). Les valeurs `0,00x` sont acceptées.

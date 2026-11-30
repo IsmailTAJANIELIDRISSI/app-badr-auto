@@ -4,6 +4,7 @@ Last updated: 2026-11-04
 
 ## Recently Fixed
 
+- **2026-11-30 — Création des lots: reprise sans refresh.** Une erreur Selenium pendant un lot (ex: stale element à l'ICE) faisait `driver.refresh()` → accueil → ED perdu. Désormais `recover_ed_lot_form`: reste sur la déclaration, accepte l'alerte, Quantités → LTA, supprime le lot à moitié créé de cette tentative, puis "Nouveau" lot. Dans les 3 flux (standard, partiel, blocage). File: `badr_login_test.py`. See PROGRESS.md.
 - **2026-11-21 — Préparation: colonne O (Poids net Article) sans `0,000x`.** Dans chaque `Sheet*.xlsx`, O2 → dernière ligne: une valeur `< 0,001` perd des zéros jusqu'à n'en garder que 2 (`0,0004123 → 0,004123`). File: `script_all_fuzy_match.py`. See PROGRESS.md.
 - **2026-11-09 — Phase 1 partiel: retry du partiel en échec.** Jusqu'à 3 tentatives avant de passer au partiel suivant (alerte fermée, retour accueil, checkpoint relu). Pas de retry si SAUVEGARDER a déjà été cliqué (risque de doublon d'ED). File: `badr_login_test.py`. See PROGRESS.md.
 - **2026-11-04 — Re-sauvegarder la config partielle effaçait le checkpoint.** `ds_validated` / `signed_series` sont maintenant conservés si la DS du partiel n'a pas changé (sinon Phase 2 sautait le Préapurement DS et Phase 1 refaisait l'ED). File: `gui/screens/partial_config_dialog.py` (nécessite rebuild de l'exe). See PROGRESS.md.
