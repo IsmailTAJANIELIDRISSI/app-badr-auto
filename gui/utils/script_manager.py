@@ -12,6 +12,35 @@ import sys
 
 logger = logging.getLogger(__name__)
 
+
+def system_python_problem():
+    """
+    Mode .exe: les scripts sont lancés avec le Python du système ('python').
+    Retourne None s'il fonctionne, sinon un message clair. Sans cette vérification, un PC
+    sans Python lançait le raccourci du Microsoft Store, dont le message ("Python est
+    introuvable ; exécutez…", encodage Windows) faisait planter l'app avec
+    "'utf-8' codec can't decode byte 0xe9 in position 27".
+    """
+    creation_flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+    try:
+        result = subprocess.run(['python', '--version'], capture_output=True, timeout=20,
+                                stdin=subprocess.DEVNULL, creationflags=creation_flags)
+        output = (result.stdout + result.stderr).decode('utf-8', errors='replace').strip()
+        if result.returncode == 0 and output.lower().startswith('python 3'):
+            return None
+        detail = f"\n\nRéponse de Windows: {output[:200]}" if output else ""
+    except FileNotFoundError:
+        detail = ""
+    except Exception as e:
+        detail = f"\n\nDétail: {e}"
+    return ("Python n'est pas installé sur ce PC (ou n'est pas dans le PATH): la commande "
+            "'python' ne fonctionne pas.\n\n"
+            "Installez Python 3 (cochez « Add python.exe to PATH »), puis dans un terminal: "
+            "pip install -r requirements.txt\n"
+            "Désactivez aussi les « alias d'exécution d'application » python.exe / python3.exe "
+            "(Paramètres Windows > Applications > Paramètres avancés)." + detail)
+
+
 class ScriptManager:
     """Manages execution of automation scripts"""
     
@@ -110,6 +139,9 @@ class ScriptManager:
                     if getattr(sys, 'frozen', False):
                         # Running as .exe - use system Python
                         python_exe = 'python'  # Use system Python from PATH
+                        python_problem = system_python_problem()
+                        if python_problem:
+                            raise Exception(python_problem)
                     else:
                         # Running in development - use current Python
                         python_exe = sys.executable
@@ -124,6 +156,7 @@ class ScriptManager:
                         stderr=subprocess.STDOUT,  # Merge stderr into stdout for combined output
                         text=True,
                         encoding='utf-8',
+                            errors='replace',
                         env=env,
                         stdin=subprocess.DEVNULL,
                         bufsize=1,  # Line buffered
@@ -169,6 +202,7 @@ class ScriptManager:
                             capture_output=True,
                             text=True,
                             encoding='utf-8',
+                            errors='replace',
                             env=env,
                             stdin=subprocess.DEVNULL,
                             timeout=60,  # 1 minute timeout
@@ -274,6 +308,9 @@ class ScriptManager:
                 if getattr(sys, 'frozen', False):
                     # Running as .exe - use system Python
                     python_exe = 'python'
+                    python_problem = system_python_problem()
+                    if python_problem:
+                        raise Exception(python_problem)
                 else:
                     # Running in development - use current Python
                     python_exe = sys.executable
@@ -336,6 +373,7 @@ class ScriptManager:
                             stderr=subprocess.PIPE,
                             text=True,
                             encoding='utf-8',
+                            errors='replace',
                             env=env,
                             stdin=subprocess.DEVNULL,
                             bufsize=1,  # Line buffered
@@ -484,6 +522,9 @@ class ScriptManager:
                 if getattr(sys, 'frozen', False):
                     # Running as .exe - use system Python
                     python_exe = 'python'
+                    python_problem = system_python_problem()
+                    if python_problem:
+                        raise Exception(python_problem)
                 else:
                     # Running in development - use current Python
                     python_exe = sys.executable
@@ -530,6 +571,7 @@ class ScriptManager:
                         stderr=subprocess.PIPE,
                         text=True,
                         encoding='utf-8',
+                            errors='replace',
                         env=env,
                         stdin=subprocess.DEVNULL,
                         bufsize=1,  # Line buffered

@@ -4,6 +4,20 @@ _Populated as we work. Each entry = problem + solution + files changed._
 
 ---
 
+## 2026-12-10 — Autre PC: "Phase 1 a échoué: 'utf-8' codec can't decode byte 0xe9 in position 27"
+
+**Problème:** sur un autre PC (`C:/Apps/saisie`), Phase 1 échouait à la seconde même du lancement avec cette erreur de décodage. En mode .exe, l'app lance les scripts avec le Python du système (`python`). Sans Python installé (ou hors PATH), Windows répond avec le raccourci du Microsoft Store: "Python est introuvable ; exécutez sans argument…", en encodage Windows. Le `é` de "exécutez" est l'octet `0xE9` à la position 27 (vérifié). L'app lisait la sortie en UTF-8 strict et plantait, ce qui masquait la vraie cause.
+
+**Solution (`gui/utils/script_manager.py`, nécessite un rebuild de l'exe):**
+- `system_python_problem()`: avant Préparation, Phase 1 et Phase 2 (mode .exe), vérifie que `python --version` répond "Python 3". Sinon, message clair: installer Python 3 avec "Add to PATH", `pip install -r requirements.txt`, désactiver les alias d'exécution python.exe / python3.exe, + la réponse de Windows.
+- Lecture de la sortie des scripts avec `errors='replace'` (4 endroits): un caractère non UTF-8 ne fait plus planter une phase.
+
+**Sur le PC concerné:** installer Python 3 (comme sur les autres PCs) et les dépendances. C'est le correctif réel; il ne nécessite pas de rebuild.
+
+**Vérifié:** Python présent → OK; Python absent → message clair; message du Microsoft Store → message clair + réponse de Windows; lecture d'un octet `0xE9` dans la sortie → pas de plantage.
+
+---
+
 ## 2026-12-10 — Onglet Documents (annexe LTA + mn*.pdf): l'upload ne s'ajoute pas — diagnostic + 2 correctifs
 
 **Problème:** à l'annexe, le loader apparaît puis disparaît, et rien n'est ajouté à "Liste des fichiers chargés" (3 tentatives, puis ARRÊT et retry de tout le DUM). À la main, l'annexe fonctionne. Le code d'upload est identique à la version qui fonctionnait (`b6f05b2`). Le changement vient donc probablement de BADR ou d'Edge 158; le script ne lisait jamais la réponse de BADR à l'envoi.
