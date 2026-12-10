@@ -4,6 +4,23 @@ _Populated as we work. Each entry = problem + solution + files changed._
 
 ---
 
+## 2026-12-10 — Onglet Documents (annexe LTA + mn*.pdf): l'upload ne s'ajoute pas — diagnostic + 2 correctifs
+
+**Problème:** à l'annexe, le loader apparaît puis disparaît, et rien n'est ajouté à "Liste des fichiers chargés" (3 tentatives, puis ARRÊT et retry de tout le DUM). À la main, l'annexe fonctionne. Le code d'upload est identique à la version qui fonctionnait (`b6f05b2`). Le changement vient donc probablement de BADR ou d'Edge 158; le script ne lisait jamais la réponse de BADR à l'envoi.
+
+**Ce qui change (`badr_login_test.py`, nouveau `upload_annex_file`, utilisé pour le LTA et le MN):**
+- **Bug corrigé (retries):** re-choisir le MÊME fichier dans l'input ne déclenche pas l'événement `change`, donc les tentatives 2 et 3 n'envoyaient rien. L'input est maintenant vidé avant chaque envoi.
+- **Envoi non automatique:** si le fichier reste en attente dans le composant (bouton `.ui-fileupload-upload` visible), le bouton est cliqué.
+- **Diagnostic** après chaque échec:
+  - réponse réelle de BADR à l'envoi du fichier (hook XHR: statut HTTP + message d'erreur JSF / redirection);
+  - "Aucune requête envoyée" si rien n'est parti;
+  - messages d'erreur visibles (page + composant d'upload).
+- **Échec final:** capture + HTML de l'onglet Documents + journal XHR enregistrés dans le dossier LTA (`upload_debug_<LTA|MN>_<date>.png/.html`).
+
+**Vérifié** (Edge headless, 2 maquettes): BADR qui refuse → réponse et message affichés, chaque tentative renvoie bien le fichier, fichiers de diagnostic créés; fichier en attente → bouton d'envoi cliqué, fichier confirmé. **Cause réelle côté BADR encore inconnue:** à lire dans les lignes 🔎 du prochain run.
+
+---
+
 ## 2026-11-30 — Création des lots: erreur → reprise sur la MÊME déclaration (plus de refresh / accueil)
 
 **Problème:** lot 15/21 d'un ED standard: "stale element reference" à la saisie ICE. Le retry faisait `driver.refresh()`; BADR perd alors la déclaration en cours et revient à l'accueil. Les tentatives 2/3 et 3/3 échouaient donc sur "Nouveau" lot, et tout l'ED était perdu (restart complet). Les deux autres flux avaient le même défaut, sous une autre forme:

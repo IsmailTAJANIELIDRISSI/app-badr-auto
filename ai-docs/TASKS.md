@@ -4,6 +4,7 @@ Last updated: 2026-11-04
 
 ## Recently Fixed
 
+- **2026-12-10 — Annexe Documents: upload qui ne s'ajoute pas.** Retries réellement renvoyés (input vidé avant chaque envoi), bouton d'envoi cliqué si le fichier reste en attente, diagnostic de la réponse BADR (🔎) + capture/HTML en cas d'échec. **À faire:** lire les lignes 🔎 du prochain run pour trouver la cause côté BADR. File: `badr_login_test.py`. See PROGRESS.md.
 - **2026-11-30 — Création des lots: reprise sans refresh.** Une erreur Selenium pendant un lot (ex: stale element à l'ICE) faisait `driver.refresh()` → accueil → ED perdu. Désormais `recover_ed_lot_form`: reste sur la déclaration, accepte l'alerte, Quantités → LTA, supprime le lot à moitié créé de cette tentative, puis "Nouveau" lot. Dans les 3 flux (standard, partiel, blocage). File: `badr_login_test.py`. See PROGRESS.md.
 - **2026-11-21 — Préparation: colonne O (Poids net Article) sans `0,000x`.** Dans chaque `Sheet*.xlsx`, O2 → dernière ligne: une valeur `< 0,001` perd des zéros jusqu'à n'en garder que 2 (`0,0004123 → 0,004123`). File: `script_all_fuzy_match.py`. See PROGRESS.md.
 - **2026-11-09 — Phase 1 partiel: retry du partiel en échec.** Jusqu'à 3 tentatives avant de passer au partiel suivant (alerte fermée, retour accueil, checkpoint relu). Pas de retry si SAUVEGARDER a déjà été cliqué (risque de doublon d'ED). File: `badr_login_test.py`. See PROGRESS.md.

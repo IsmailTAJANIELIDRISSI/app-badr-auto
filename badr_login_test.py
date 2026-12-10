@@ -3311,6 +3311,152 @@ def wait_for_ui_blocker_disappear(driver, timeout=10):
         # En cas d'erreur, on suppose que le blocker n'est pas là
         return True
 
+# ----------------------------------------------------------------------
+# Annexe (onglet Documents): diagnostic de l'upload
+# ----------------------------------------------------------------------
+# Enregistre chaque requête XHR de la page (URL, statut, début de la réponse) pour savoir ce
+# que BADR répond vraiment à l'envoi du fichier (le loader apparaît puis disparaît sans rien
+# ajouter à la liste). Sans effet sur le fonctionnement de la page.
+_UPLOAD_XHR_HOOK_JS = """
+if (!window.__badrXhrHook) {
+  window.__badrXhrHook = true;
+  var o = XMLHttpRequest.prototype.open, s = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (m, u) { this.__u = u; this.__m = m; return o.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function (body) {
+    var x = this, isFile = (typeof FormData !== 'undefined' && body instanceof FormData);
+    x.addEventListener('loadend', function () {
+      (window.__badrXhrLog = window.__badrXhrLog || []).push({
+        url: String(x.__u || ''), method: String(x.__m || ''), file: isFile,
+        status: x.status, text: String(x.responseText || '').substring(0, 3000)
+      });
+    });
+    return s.apply(this, arguments);
+  };
+}
+window.__badrXhrLog = [];
+"""
+
+_UPLOAD_MESSAGES_JS = """
+var out = [];
+document.querySelectorAll('.ui-messages-error-summary, .ui-messages-error-detail, .ui-messages-warn-detail, '
+  + '.ui-growl-message, .ui-fileupload-content .ui-messages, .ui-fileupload-files .ui-fileupload-row, '
+  + '.ui-fileupload-files tr').forEach(function (e) {
+  var t = (e.innerText || '').trim();
+  if (t && e.offsetParent !== null && out.indexOf(t) < 0) out.push(t);
+});
+return out;
+"""
+
+
+def _summarize_xhr_response(text):
+    """Texte utile d'une réponse JSF (partial-response): messages d'erreur, exceptions, redirections."""
+    text = text or ''
+    found = re.findall(r'<error-message><!\[CDATA\[(.*?)\]\]>', text, re.S)
+    found += re.findall(r'<error-name>(.*?)</error-name>', text, re.S)
+    found += re.findall(r'<redirect url="([^"]+)"', text)
+    found += re.findall(r'ui-messages-error-detail[^>]*>(?:<[^>]+>)*([^<]+)', text)
+    if found:
+        return ' | '.join(s.strip()[:300] for s in found if s.strip())
+    stripped = re.sub(r'<[^>]+>', ' ', text)
+    return re.sub(r'\s+', ' ', stripped).strip()[:300]
+
+
+def upload_annex_file(driver, wait, absolute_path, filename, label, debug_dir=None, max_attempts=3):
+    """
+    Onglet Documents: envoie un fichier dans le composant d'upload (mainTab:form7:comp2) et
+    vérifie qu'il apparaît dans 'Liste des fichiers chargés'. À chaque tentative, affiche ce que
+    BADR a répondu à l'envoi et les messages d'erreur visibles; si le fichier reste en attente
+    dans le composant (envoi non automatique), clique le bouton d'envoi. En cas d'échec final,
+    enregistre une capture + le HTML de l'onglet dans debug_dir.
+
+    Returns:
+        bool: True si le fichier est confirmé dans la liste
+    """
+    for attempt in range(1, max_attempts + 1):
+        if attempt > 1:
+            print(f"         🔄 Re-upload {label} (tentative {attempt}/{max_attempts})...")
+            time.sleep(2)
+            wait_for_ui_blocker_disappear(driver, timeout=8)
+
+        try:
+            driver.execute_script(_UPLOAD_XHR_HOOK_JS)
+        except Exception:
+            pass
+
+        file_input = wait.until(EC.presence_of_element_located((By.ID, "mainTab:form7:comp2_input")))
+        # Vider l'input avant chaque envoi: re-choisir le MÊME fichier ne déclenche pas
+        # l'événement 'change' → sans cela les tentatives 2 et 3 n'envoyaient rien.
+        try:
+            driver.execute_script("arguments[0].value = '';", file_input)
+        except Exception:
+            pass
+        file_input.send_keys(absolute_path)
+        print(f"         ✓ Fichier {label} envoyé (tentative {attempt}): {filename}")
+
+        print("         ⏳ Attente fin d'upload...")
+        if wait_for_ui_blocker_disappear(driver, timeout=12):
+            print("         ✓ Upload terminé (blocker disparu)")
+        else:
+            print("         ⚠️  Timeout blocker upload")
+        time.sleep(2)
+
+        # Fichier resté en attente dans le composant (envoi non automatique) → bouton d'envoi
+        try:
+            for btn in driver.find_elements(By.CSS_SELECTOR, "[id='mainTab:form7:comp2'] button.ui-fileupload-upload, "
+                                                             "[id='mainTab:form7:comp2'] .ui-fileupload-upload"):
+                if btn.is_displayed() and btn.is_enabled() and 'ui-state-disabled' not in (btn.get_attribute('class') or ''):
+                    btn.click()
+                    print("         ✓ Bouton d'envoi du composant cliqué (fichier en attente)")
+                    wait_for_ui_blocker_disappear(driver, timeout=12)
+                    time.sleep(2)
+                    break
+        except Exception:
+            pass
+
+        print("         🔍 Vérification présence dans 'Liste des fichiers chargés'...")
+        ok, _missing = verify_uploaded_files(driver, [filename], timeout=12)
+        if ok:
+            print(f"         ✅ {label} confirmé dans la liste: {filename}")
+            return True
+
+        print(f"         ⚠️  Fichier {label} absent de la liste (tentative {attempt})")
+        # Diagnostic: réponse(s) de BADR à l'envoi + messages visibles
+        try:
+            xhr_log = driver.execute_script("return window.__badrXhrLog || [];") or []
+            file_posts = [x for x in xhr_log if x.get('file')]
+            if not xhr_log:
+                print("         🔎 Aucune requête envoyée au serveur après la sélection du fichier")
+            for x in (file_posts or xhr_log)[-3:]:
+                kind = "ENVOI FICHIER" if x.get('file') else "requête"
+                print(f"         🔎 {kind} → HTTP {x.get('status')} {x.get('url', '')[-80:]}")
+                print(f"            Réponse BADR: {_summarize_xhr_response(x.get('text'))}")
+            for msg in (driver.execute_script(_UPLOAD_MESSAGES_JS) or [])[:6]:
+                print(f"         🔎 Message affiché: {msg[:300]}")
+        except Exception as diag_err:
+            print(f"         🔎 Diagnostic indisponible: {diag_err}")
+
+    if debug_dir:
+        try:
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            base = os.path.join(debug_dir, f"upload_debug_{label}_{stamp}")
+            driver.save_screenshot(base + ".png")
+            html = driver.execute_script(
+                "var f = document.getElementById('mainTab:form7'); return f ? f.outerHTML : document.body.outerHTML;")
+            xhr_log = driver.execute_script("return window.__badrXhrLog || [];") or []
+            with open(base + ".html", "w", encoding="utf-8") as f:
+                f.write(html or "")
+                f.write("\n<!-- XHR LOG -->\n<pre>")
+                for x in xhr_log:
+                    f.write(f"\n{x.get('method')} {x.get('url')} -> {x.get('status')} file={x.get('file')}\n")
+                    f.write((x.get('text') or '').replace('<', '&lt;'))
+                f.write("</pre>")
+            print(f"         📸 Diagnostic enregistré: {base}.png / .html")
+        except Exception as dump_err:
+            print(f"         ⚠️  Diagnostic non enregistré: {dump_err}")
+    print(f"         ❌ Fichier {label} non confirmé après {max_attempts} tentatives — ARRÊT")
+    return False
+
+
 def verify_uploaded_files(driver, expected_filenames, timeout=15):
     """
     Vérifie que les fichiers uploadés apparaissent bien dans la table 'Liste des fichiers chargés'.
@@ -10210,45 +10356,10 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             absolute_path = os.path.abspath(lta_file_path)
             print(f"         📄 Fichier trouvé: {lta_filename}")
             
-            # --- Retry upload + vérification ---
-            upload_verified = False
-            max_upload_attempts = 3
-            
-            for upload_attempt in range(1, max_upload_attempts + 1):
-                if upload_attempt > 1:
-                    print(f"         🔄 Re-upload LTA (tentative {upload_attempt}/{max_upload_attempts})...")
-                    time.sleep(2)
-                    wait_for_ui_blocker_disappear(driver, timeout=8)
-                
-                # Upload du fichier
-                file_input = wait.until(
-                    EC.presence_of_element_located((By.ID, "mainTab:form7:comp2_input"))
-                )
-                file_input.send_keys(absolute_path)
-                print(f"         ✓ Fichier LTA envoyé (tentative {upload_attempt}): {lta_filename}")
-                
-                # Attendre que le blocker d'upload disparaisse
-                print("         ⏳ Attente fin d'upload...")
-                if wait_for_ui_blocker_disappear(driver, timeout=12):
-                    print("         ✓ Upload terminé (blocker disparu)")
-                else:
-                    print("         ⚠️  Timeout blocker upload")
-                
-                time.sleep(2)
-                
-                # Vérification que le fichier est BIEN dans la table
-                print("         🔍 Vérification présence dans 'Liste des fichiers chargés'...")
-                ok, missing = verify_uploaded_files(driver, [lta_filename], timeout=12)
-                if ok:
-                    print(f"         ✅ LTA confirmé dans la liste: {lta_filename}")
-                    upload_verified = True
-                    break
-                else:
-                    print(f"         ⚠️  Fichier LTA absent de la liste (tentative {upload_attempt})")
-                    if upload_attempt == max_upload_attempts:
-                        print(f"         ❌ Fichier LTA non confirmé après {max_upload_attempts} tentatives — ARRÊT")
-                        return False
-            
+            # --- Retry upload + vérification (+ diagnostic de la réponse BADR) ---
+            upload_verified = upload_annex_file(driver, wait, absolute_path, lta_filename, "LTA",
+                                                debug_dir=lta_folder_path)
+
             if not upload_verified:
                 print("      ❌ Upload LTA non vérifié — ARRÊT")
                 return False
@@ -10491,43 +10602,10 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             absolute_path = os.path.abspath(mn_file_path)
             print(f"         📄 Fichier trouvé: {mn_filename}")
             
-            # --- Retry upload + vérification ---
-            upload_verified = False
-            max_upload_attempts = 3
-            
-            for upload_attempt in range(1, max_upload_attempts + 1):
-                if upload_attempt > 1:
-                    print(f"         🔄 Re-upload MN (tentative {upload_attempt}/{max_upload_attempts})...")
-                    time.sleep(2)
-                    wait_for_ui_blocker_disappear(driver, timeout=8)
-                
-                file_input = wait.until(
-                    EC.presence_of_element_located((By.ID, "mainTab:form7:comp2_input"))
-                )
-                file_input.send_keys(absolute_path)
-                print(f"         ✓ Fichier MN envoyé (tentative {upload_attempt}): {mn_filename}")
-                
-                print("         ⏳ Attente fin d'upload...")
-                if wait_for_ui_blocker_disappear(driver, timeout=12):
-                    print("         ✓ Upload terminé (blocker disparu)")
-                else:
-                    print("         ⚠️  Timeout blocker upload")
-                
-                time.sleep(2)
-                
-                # Vérification que le fichier est BIEN dans la table
-                print("         🔍 Vérification présence dans 'Liste des fichiers chargés'...")
-                ok, missing = verify_uploaded_files(driver, [mn_filename], timeout=12)
-                if ok:
-                    print(f"         ✅ MN confirmé dans la liste: {mn_filename}")
-                    upload_verified = True
-                    break
-                else:
-                    print(f"         ⚠️  Fichier MN absent de la liste (tentative {upload_attempt})")
-                    if upload_attempt == max_upload_attempts:
-                        print(f"         ❌ Fichier MN non confirmé après {max_upload_attempts} tentatives — ARRÊT")
-                        return False
-            
+            # --- Retry upload + vérification (+ diagnostic de la réponse BADR) ---
+            upload_verified = upload_annex_file(driver, wait, absolute_path, mn_filename, "MN",
+                                                debug_dir=lta_folder_path)
+
             if not upload_verified:
                 print("      ❌ Upload MN non vérifié — ARRÊT")
                 return False
