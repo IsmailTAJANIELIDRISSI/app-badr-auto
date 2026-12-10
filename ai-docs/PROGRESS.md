@@ -17,7 +17,7 @@ _Populated as we work. Each entry = problem + solution + files changed._
   - messages d'erreur visibles (page + composant d'upload).
 - **Échec final:** capture + HTML de l'onglet Documents + journal XHR enregistrés dans le dossier LTA (`upload_debug_<LTA|MN>_<date>.png/.html`).
 
-**Vérifié** (Edge headless, 2 maquettes): BADR qui refuse → réponse et message affichés, chaque tentative renvoie bien le fichier, fichiers de diagnostic créés; fichier en attente → bouton d'envoi cliqué, fichier confirmé. **Cause réelle côté BADR encore inconnue:** à lire dans les lignes 🔎 du prochain run.
+**Vérifié** (Edge headless, 2 maquettes): BADR qui refuse → réponse et message affichés, chaque tentative renvoie bien le fichier, fichiers de diagnostic créés; fichier en attente → bouton d'envoi cliqué, fichier confirmé. **Confirmé en live le 2026-12-10** (après l'attente AJAX ci-dessous): LTA et mn1.pdf annexés dès la 1re tentative, les 2 documents confirmés dans la liste.
 
 **Suite (HTML d'un annexe manuel fourni par l'utilisateur):** onglet Documents identique avant/après (Type `comp1`, Référence, Date `dateannexe_input`, Commentaire, upload `comp2_input` en envoi automatique, liste `listFichiersAnnexeDT_data`). BADR n'a donc rien changé dans la page; la différence avec le manuel est le délai.
 - Cause la plus probable: le script envoyait le fichier 0,5 s après la date, alors que BADR enregistre type / référence / date par requêtes AJAX. Si BADR est plus lent, le fichier arrive avant et il est ignoré.
