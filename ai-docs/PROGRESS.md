@@ -19,6 +19,10 @@ _Populated as we work. Each entry = problem + solution + files changed._
 
 **Vérifié** (Edge headless, 2 maquettes): BADR qui refuse → réponse et message affichés, chaque tentative renvoie bien le fichier, fichiers de diagnostic créés; fichier en attente → bouton d'envoi cliqué, fichier confirmé. **Cause réelle côté BADR encore inconnue:** à lire dans les lignes 🔎 du prochain run.
 
+**Suite (HTML d'un annexe manuel fourni par l'utilisateur):** onglet Documents identique avant/après (Type `comp1`, Référence, Date `dateannexe_input`, Commentaire, upload `comp2_input` en envoi automatique, liste `listFichiersAnnexeDT_data`). BADR n'a donc rien changé dans la page; la différence avec le manuel est le délai.
+- Cause la plus probable: le script envoyait le fichier 0,5 s après la date, alors que BADR enregistre type / référence / date par requêtes AJAX. Si BADR est plus lent, le fichier arrive avant et il est ignoré.
+- Ajouté avant chaque envoi (`_ensure_annex_fields_committed`): blur du champ en cours, vérification que la date est remplie (sinon re-sélection), attente de la fin de toutes les requêtes AJAX (`jQuery.active == 0`, `_wait_ajax_idle`), puis 1 s.
+
 ---
 
 ## 2026-11-30 — Création des lots: erreur → reprise sur la MÊME déclaration (plus de refresh / accueil)

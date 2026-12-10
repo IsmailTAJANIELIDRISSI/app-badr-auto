@@ -3361,6 +3361,46 @@ def _summarize_xhr_response(text):
     return re.sub(r'\s+', ' ', stripped).strip()[:300]
 
 
+def _wait_ajax_idle(driver, timeout=15):
+    """Attend que toutes les requêtes AJAX de la page soient terminées (jQuery.active == 0).
+    PrimeFaces enregistre type / référence / date par AJAX: envoyer le fichier avant la fin de
+    ces requêtes peut le faire ignorer par BADR. Retourne True si la page est au repos."""
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            active = driver.execute_script(
+                "return (window.jQuery && jQuery.active) ? jQuery.active : 0;")
+            if not active:
+                return True
+        except Exception:
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def _ensure_annex_fields_committed(driver, wait):
+    """Avant l'envoi du fichier: sort du champ en cours (blur → AJAX de la référence), vérifie
+    que la date est bien remplie (sinon la re-sélectionne), puis attend la fin des requêtes."""
+    try:
+        driver.execute_script("if (document.activeElement) { document.activeElement.blur(); }")
+    except Exception:
+        pass
+    _wait_ajax_idle(driver, timeout=15)
+    try:
+        date_value = driver.find_element(By.ID, "mainTab:form7:dateannexe_input").get_attribute("value")
+        if not (date_value or '').strip():
+            print("         ⚠️  Date vide avant l'envoi — nouvelle sélection de la date du jour")
+            wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "button.ui-datepicker-trigger"))).click()
+            time.sleep(1)
+            wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "td.ui-datepicker-today a"))).click()
+            time.sleep(0.5)
+            _wait_ajax_idle(driver, timeout=15)
+    except Exception:
+        pass
+    wait_for_ui_blocker_disappear(driver, timeout=10)
+    time.sleep(1)
+
+
 def upload_annex_file(driver, wait, absolute_path, filename, label, debug_dir=None, max_attempts=3):
     """
     Onglet Documents: envoie un fichier dans le composant d'upload (mainTab:form7:comp2) et
@@ -3377,6 +3417,9 @@ def upload_annex_file(driver, wait, absolute_path, filename, label, debug_dir=No
             print(f"         🔄 Re-upload {label} (tentative {attempt}/{max_attempts})...")
             time.sleep(2)
             wait_for_ui_blocker_disappear(driver, timeout=8)
+
+        # Type / référence / date doivent être enregistrés par BADR AVANT l'envoi du fichier
+        _ensure_annex_fields_committed(driver, wait)
 
         try:
             driver.execute_script(_UPLOAD_XHR_HOOK_JS)
