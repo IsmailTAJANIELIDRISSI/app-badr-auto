@@ -452,10 +452,18 @@ def start_fresh_edge():
         f"--user-data-dir={profile_path}",
         "--no-first-run",
         "--no-default-browser-check",  # Ne pas demander de définir comme navigateur par défaut
-        "--disable-features=msEdgeEnableNurturingFramework",  # Désactive popups de bienvenue
-        "--disable-features=msEdgeWelcomeExperience",  # Désactive expérience de bienvenue
-        "--disable-features=msImplicitSignin",  # Désactive connexion implicite Microsoft
-        "--disable-features=Translate",  # Désactive traduction automatique
+        # UNE SEULE option --disable-features (Edge ne garde que la dernière si elle est répétée):
+        # popups/expérience de bienvenue, connexion implicite Microsoft, traduction automatique,
+        # détection Windows "fenêtre cachée" (CalculateNativeWinOcclusion) et ralentissement
+        # extrême des timers après 5 min en arrière-plan (IntensiveWakeUpThrottling).
+        "--disable-features=msEdgeEnableNurturingFramework,msEdgeWelcomeExperience,"
+        "msImplicitSignin,Translate,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling",
+        # Edge doit continuer à travailler même caché derrière une autre fenêtre (plein écran):
+        # sinon il ralentit ses timers et met en pause les animations → les menus PrimeFaces
+        # (ex: DEDOUANEMENT → 'Créer une déclaration') restent repliés et ne sont plus cliquables.
+        "--disable-background-timer-throttling",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-renderer-backgrounding",
         "--disable-sync",  # Désactive synchronisation
         "--disable-component-update",  # Désactive mises à jour composants
         "--disable-background-networking",  # Désactive réseau arrière-plan

@@ -4,6 +4,7 @@ Last updated: 2026-11-04
 
 ## Recently Fixed
 
+- **2026-12-11 — Edge caché derrière une autre app → menus BADR introuvables.** Options anti-mise en veille ajoutées au lancement d'Edge (comme Playwright) + les 4 `--disable-features` fusionnés en un seul (Edge n'en gardait qu'un). File: `badr_login_test.py`. See PROGRESS.md.
 - **2026-12-10 — "'utf-8' codec can't decode byte 0xe9" au lancement d'une phase (autre PC).** Cause: Python absent sur ce PC → message du Microsoft Store en encodage Windows. L'app vérifie maintenant Python avant chaque phase (message clair) et lit la sortie avec `errors='replace'`. File: `gui/utils/script_manager.py` (rebuild de l'exe). See PROGRESS.md.
 - **2026-12-10 — Annexe Documents: upload qui ne s'ajoute pas.** Retries réellement renvoyés (input vidé avant chaque envoi), bouton d'envoi cliqué si le fichier reste en attente, diagnostic de la réponse BADR (🔎) + capture/HTML en cas d'échec. Cause: fichier envoyé avant que BADR ait enregistré type/référence/date → attente AJAX ajoutée. **Confirmé en live** (LTA + MN annexés à la 1re tentative). File: `badr_login_test.py`. See PROGRESS.md.
 - **2026-11-30 — Création des lots: reprise sans refresh.** Une erreur Selenium pendant un lot (ex: stale element à l'ICE) faisait `driver.refresh()` → accueil → ED perdu. Désormais `recover_ed_lot_form`: reste sur la déclaration, accepte l'alerte, Quantités → LTA, supprime le lot à moitié créé de cette tentative, puis "Nouveau" lot. Dans les 3 flux (standard, partiel, blocage). File: `badr_login_test.py`. See PROGRESS.md.

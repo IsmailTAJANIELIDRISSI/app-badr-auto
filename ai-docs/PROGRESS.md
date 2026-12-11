@@ -4,6 +4,23 @@ _Populated as we work. Each entry = problem + solution + files changed._
 
 ---
 
+## 2026-12-11 — Edge caché (autre app en plein écran) → menus BADR introuvables: options de lancement corrigées
+
+**Problème:** pendant un run, dès qu'une autre fenêtre passe en plein écran par-dessus Edge (ou qu'on travaille longtemps dans d'autres apps), Selenium ne trouve plus "Créer une déclaration" (`_2001`): "Pas trouvé par ID / par texte", plusieurs DUMs marqués en erreur. Le run reprend seulement quand on clique soi-même dans Edge. Avec Playwright ça ne se produit pas, parce que Playwright lance le navigateur avec des options anti-mise en veille. Notre app lance Edge elle-même (`subprocess`) sans ces options.
+- Cause: Edge, vu caché par Windows, ralentit ses timers JavaScript. Après 5 min en arrière-plan ("intensive throttling"), ils peuvent tomber à un réveil par minute.
+- Effet: l'animation du menu PrimeFaces (slideDown) ne se termine pas, le sous-menu reste replié, et `element_to_be_clickable` échoue.
+- Bug annexe: `--disable-features` était passé 4 fois. Edge ne garde que la DERNIÈRE occurrence, donc seule `Translate` était réellement désactivée.
+
+**Solution (`badr_login_test.py`, lancement d'Edge):**
+- une seule option `--disable-features=msEdgeEnableNurturingFramework,msEdgeWelcomeExperience,msImplicitSignin,Translate,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling`;
+- ajout de `--disable-background-timer-throttling`, `--disable-backgrounding-occluded-windows` et `--disable-renderer-backgrounding` (les mêmes options que Playwright).
+
+Pas de migration Playwright: c'est la même correction que ce que Playwright fait d'origine.
+
+**Vérifié** (Edge réel minimisé, profil temporaire): anciennes options → timers ralentis (43–62/s); nouvelles options → pleine vitesse (≈92/s). Avec la fenêtre minimisée, aucun rendu d'image dans les deux cas, mais jQuery anime alors via les timers. Test 6 min minimisé (menu jQuery slideDown): OK avec les anciennes ET les nouvelles options, donc l'échec n'a PAS pu être reproduit en labo (navigateur lancé par msedgedriver et simplement minimisé ≠ Edge du script recouvert par une app plein écran). Le correctif est la configuration standard (identique à Playwright) et le doublon de --disable-features est un bug certain; **à confirmer en run réel avec une app en plein écran par-dessus Edge.**
+
+---
+
 ## 2026-12-10 — Autre PC: "Phase 1 a échoué: 'utf-8' codec can't decode byte 0xe9 in position 27"
 
 **Problème:** sur un autre PC (`C:/Apps/saisie`), Phase 1 échouait à la seconde même du lancement avec cette erreur de décodage. En mode .exe, l'app lance les scripts avec le Python du système (`python`). Sans Python installé (ou hors PATH), Windows répond avec le raccourci du Microsoft Store: "Python est introuvable ; exécutez sans argument…", en encodage Windows. Le `é` de "exécutez" est l'octet `0xE9` à la position 27 (vérifié). L'app lisait la sortie en UTF-8 strict et plantait, ce qui masquait la vraie cause.
