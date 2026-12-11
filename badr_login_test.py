@@ -3335,7 +3335,7 @@ if (!window.__badrXhrHook) {
     x.addEventListener('loadend', function () {
       (window.__badrXhrLog = window.__badrXhrLog || []).push({
         url: String(x.__u || ''), method: String(x.__m || ''), file: isFile,
-        status: x.status, text: String(x.responseText || '').substring(0, 3000)
+        status: x.status, text: String(x.responseText || '').substring(0, 60000)
       });
     });
     return s.apply(this, arguments);
@@ -3365,8 +3365,16 @@ def _summarize_xhr_response(text):
     found += re.findall(r'ui-messages-error-detail[^>]*>(?:<[^>]+>)*([^<]+)', text)
     if found:
         return ' | '.join(s.strip()[:300] for s in found if s.strip())
-    stripped = re.sub(r'<[^>]+>', ' ', text)
-    return re.sub(r'\s+', ' ', stripped).strip()[:300]
+    # Page complète renvoyée (erreur côté serveur): chercher le message d'erreur dans le texte,
+    # sans le CSS / les scripts de l'en-tête
+    body = re.sub(r'<(script|style)[^>]*>.*?</\1>', ' ', text, flags=re.S | re.I)
+    stripped = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', body)).strip()
+    hits = re.findall(r'[^.]{0,80}(?:erreur|error|exception|taille|size|refus|invalide|non autoris|session|expir).{0,250}',
+                      stripped, re.I)
+    hits = [h.strip() for h in hits if 'Traitement en cours' not in h]
+    if hits:
+        return ('[page complète] ' + ' | '.join(dict.fromkeys(hits)))[:600]
+    return ('[page complète, aucun message d\'erreur trouvé] ' + stripped)[:300]
 
 
 def _wait_ajax_idle(driver, timeout=15):
@@ -3442,7 +3450,12 @@ def upload_annex_file(driver, wait, absolute_path, filename, label, debug_dir=No
         except Exception:
             pass
         file_input.send_keys(absolute_path)
-        print(f"         ✓ Fichier {label} envoyé (tentative {attempt}): {filename}")
+        try:
+            size_kb = os.path.getsize(absolute_path) / 1024
+            size_txt = f" ({size_kb:.0f} Ko)"
+        except OSError:
+            size_txt = ""
+        print(f"         ✓ Fichier {label} envoyé (tentative {attempt}): {filename}{size_txt}")
 
         print("         ⏳ Attente fin d'upload...")
         if wait_for_ui_blocker_disappear(driver, timeout=12):

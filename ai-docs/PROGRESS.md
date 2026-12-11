@@ -4,6 +4,19 @@ _Populated as we work. Each entry = problem + solution + files changed._
 
 ---
 
+## 2026-12-11 — Annexe mn19.pdf refusée: BADR renvoie une page complète (erreur serveur) — diagnostic amélioré
+
+**Constat:** DUM 19, le LTA s'annexe, mais `mn19.pdf` échoue 3 fois. BADR répond HTTP 200 avec une PAGE COMPLÈTE ("Base Automatisée des Douanes en Réseau … Traitement en cours"), et non la réponse AJAX normale: signe d'une erreur côté serveur à la réception du fichier. Même schéma qu'au 5eme LTA (DUM 12, MN), où la page affichait "Une erreur interne au système BADR s'est produite (référence …)". Le script n'y est pour rien: l'envoi part bien. Hypothèse principale: ce fichier mn précis pose problème à BADR (taille, PDF abîmé ou protégé).
+
+**Changé (`badr_login_test.py`, diagnostic seulement):**
+- la réponse de BADR est gardée en entier (60 000 caractères au lieu de 3 000, qui ne couvraient que le CSS de l'en-tête);
+- `_summarize_xhr_response` extrait d'une page complète le texte d'erreur (erreur/exception/taille/session…, avec la référence BADR) au lieu du CSS;
+- la taille du fichier (Ko) est affichée à chaque envoi.
+
+**À vérifier sur le PC:** taille de `mn19.pdf` comparée aux autres mn*.pdf; ouverture du fichier; annexe manuelle du même fichier dans BADR; contenu de `1er LTA/upload_debug_MN_20261211_155657.html`.
+
+---
+
 ## 2026-12-11 — Edge caché (autre app en plein écran) → menus BADR introuvables: options de lancement corrigées
 
 **Problème:** pendant un run, dès qu'une autre fenêtre passe en plein écran par-dessus Edge (ou qu'on travaille longtemps dans d'autres apps), Selenium ne trouve plus "Créer une déclaration" (`_2001`): "Pas trouvé par ID / par texte", plusieurs DUMs marqués en erreur. Le run reprend seulement quand on clique soi-même dans Edge. Avec Playwright ça ne se produit pas, parce que Playwright lance le navigateur avec des options anti-mise en veille. Notre app lance Edge elle-même (`subprocess`) sans ces options.
