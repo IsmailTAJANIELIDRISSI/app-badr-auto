@@ -1299,6 +1299,347 @@ def recover_ed_lot_form(driver, wait, lot_reference=None):
         return False
 
 
+# ======================================================================
+# Lignes de lot mal enregistrées (ex. VALIDER ED → "Lot numéro [10] - Ligne lot numéro : [1] :
+# NGP non renseigné"): on corrige la ligne DANS l'ED ouvert (onglet LTA → lot N → Lignes
+# marchandises → ligne M → re-saisie → Valider), puis SAUVEGARDER + VALIDER — sans recréer l'ED.
+# ======================================================================
+_LOT_LINE_ERROR_RE = re.compile(
+    r"Lot\s+num[ée]ro\s*:?\s*\[\s*(\d+)\s*\]\s*-?\s*Ligne\s+(?:de\s+)?lot\s+num[ée]ro\s*:?\s*\[\s*(\d+)\s*\]\s*:?\s*([^\n]*)",
+    re.IGNORECASE)
+
+_ED_LOTS_SCOPE = "[id='mainTab:tabLotsDed']"
+
+_LOT_LINES_JS = """
+var body = document.querySelector("tbody[id*='ligne_section_form'][id$='_data']");
+if (!body) return null;
+return Array.prototype.map.call(body.querySelectorAll('tr[data-ri]'), function (r) {
+    return Array.prototype.map.call(r.children, function (td) { return (td.innerText || '').trim(); });
+});
+"""
+
+
+def parse_lot_line_errors(error_texts):
+    """['Lot numéro [10] - Ligne lot numéro : [1] : NGP non renseigné', ...] →
+    [{'lot': 10, 'ligne': 1, 'message': 'NGP non renseigné'}] (sans doublons)."""
+    found, seen = [], set()
+    for text in error_texts or []:
+        for m in _LOT_LINE_ERROR_RE.finditer(text or ''):
+            key = (int(m.group(1)), int(m.group(2)))
+            if key not in seen:
+                seen.add(key)
+                found.append({'lot': key[0], 'ligne': key[1], 'message': m.group(3).strip()})
+    return found
+
+
+def read_ed_error_texts(driver):
+    """Messages d'erreur BADR affichés (texte non vide, sans doublons)."""
+    texts = []
+    for el in driver.find_elements(By.CSS_SELECTOR, "span.ui-messages-error-detail"):
+        try:
+            text = (el.text or '').strip()
+        except Exception:
+            continue
+        if text and text not in texts:
+            texts.append(text)
+    return texts
+
+
+def _settle(driver, timeout=10):
+    """Alertes acceptées + AJAX terminé + plus d'overlay."""
+    _accept_open_alerts(driver)
+    try:
+        _wait_ajax_idle(driver, timeout)
+        wait_for_ui_blocker_disappear(driver, timeout=timeout)
+    except Exception:
+        _accept_open_alerts(driver)
+
+
+def _safe_click(driver, element):
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
+    try:
+        element.click()
+    except Exception:
+        driver.execute_script("arguments[0].click();", element)
+
+
+def _lots_paginator_click(driver, kind):
+    """Clique 'first' / 'next' du paginateur du tableau des lots. False si absent ou désactivé."""
+    for sel in (f"{_ED_LOTS_SCOPE} span.ui-paginator-{kind}", f"span.ui-paginator-{kind}"):
+        buttons = driver.find_elements(By.CSS_SELECTOR, sel)
+        if buttons:
+            if "ui-state-disabled" in (buttons[0].get_attribute("class") or ""):
+                return False
+            _safe_click(driver, buttons[0])
+            time.sleep(1.5)
+            _settle(driver)
+            return True
+    return False
+
+
+def _lots_table_rows(driver):
+    for sel in (f"{_ED_LOTS_SCOPE} tbody tr[data-ri]",) + tuple(_ED_LOT_ROW_SELECTORS):
+        rows = driver.find_elements(By.CSS_SELECTOR, sel)
+        if rows:
+            return rows
+    return []
+
+
+def open_ed_lot_by_numero(driver, numero):
+    """Onglet LTA: ouvre le lot dont la colonne N° vaut `numero` (toutes les pages).
+    Retourne sa référence (colonne Référence) ou None si introuvable."""
+    _lots_paginator_click(driver, 'first')
+    for _page in range(50):
+        for row in _lots_table_rows(driver):
+            try:
+                cells = row.find_elements(By.TAG_NAME, "td")
+                if len(cells) < 3 or cells[0].text.strip() != str(numero):
+                    continue
+                reference = cells[2].text.strip()
+                _safe_click(driver, cells[0].find_element(By.TAG_NAME, "a"))
+                time.sleep(1.5)
+                _settle(driver)
+                print(f"         ✓ Lot N°{numero} ouvert ({reference})")
+                return reference
+            except Exception as e:
+                print(f"         ⚠️  Ouverture du lot N°{numero}: {e}")
+                return None
+        if not _lots_paginator_click(driver, 'next'):
+            break
+    print(f"         ❌ Lot N°{numero} introuvable dans le tableau des lots")
+    return None
+
+
+def _open_lignes_marchandises_tab(driver):
+    try:
+        link = WebDriverWait(driver, 10).until(
+            EC.presence_of_element_located((By.CSS_SELECTOR, "a[href='#mainTab:detailLot:cnt_tab1']")))
+        _safe_click(driver, link)
+        time.sleep(1)
+        _settle(driver)
+        return True
+    except Exception as e:
+        print(f"         ❌ Onglet 'Lignes marchandises' introuvable: {e}")
+        return False
+
+
+def read_lot_lines(driver):
+    """Tableau 'Lignes marchandises' du lot ouvert → [{'ligne', 'contenants', 'type', 'poids'}].
+    None si le tableau n'est pas affiché."""
+    try:
+        rows = driver.execute_script(_LOT_LINES_JS)
+    except Exception:
+        return None
+    if rows is None:
+        return None
+    lines = []
+    for cells in rows:
+        if len(cells) < 4:
+            continue  # ligne "Aucun enregistrement"
+        lines.append({'ligne': cells[0], 'contenants': _parse_badr_number(cells[1]),
+                      'type': cells[2], 'poids': _parse_badr_number(cells[3])})
+    return lines
+
+
+def _lot_line_ok(line, p, p_brut):
+    return bool(line) and line['contenants'] is not None and line['poids'] is not None \
+        and int(round(line['contenants'])) == int(round(float(p))) \
+        and abs(line['poids'] - float(p_brut)) < 0.01
+
+
+def _type_lot_field(driver, css, text, label, expected_number=None, hidden_css=None):
+    """Saisit `text` dans le champ `css` puis relit la valeur (et le champ caché de
+    l'inputNumber si fourni). True si la valeur lue est la bonne."""
+    from selenium.webdriver.common.keys import Keys
+    for attempt in range(3):
+        try:
+            _settle(driver, 5)
+            field = WebDriverWait(driver, 10).until(EC.element_to_be_clickable((By.CSS_SELECTOR, css)))
+            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", field)
+            field.click()
+            field.send_keys(Keys.CONTROL + "a")
+            field.send_keys(Keys.DELETE)
+            field.send_keys(text)
+            if hidden_css:
+                field.send_keys(Keys.TAB)  # l'inputNumber recopie la valeur dans son champ caché
+            time.sleep(0.5)
+            value = (driver.find_element(By.CSS_SELECTOR, css).get_attribute("value") or '').strip()
+            ok = (abs((_parse_badr_number(value) or -1) - expected_number) < 0.01
+                  if expected_number is not None else value == text)
+            if ok and hidden_css:
+                hidden = driver.find_element(By.CSS_SELECTOR, hidden_css).get_attribute("value")
+                ok = abs((_parse_badr_number(hidden) or -1) - expected_number) < 0.01
+            if ok:
+                print(f"         ✓ {label}: {value}")
+                return True
+            print(f"         ⚠️  Tentative {attempt + 1}/3 {label}: lu '{value}' au lieu de '{text}'")
+        except Exception as e:
+            print(f"         ⚠️  Tentative {attempt + 1}/3 {label}: {e}")
+        time.sleep(0.5)
+    return False
+
+
+def _ensure_lot_line_ngp(driver, ngp='9999'):
+    """NGP présent dans la liste du formulaire de ligne; sinon le saisit et clique '>>'."""
+    def present():
+        return any((o.get_attribute("value") or '').strip() == ngp for o in driver.find_elements(
+            By.CSS_SELECTOR, "select[id$='listNgps_input'] option"))
+
+    if present():
+        print(f"         ✓ NGP {ngp} déjà dans la liste")
+        return True
+    for attempt in range(3):
+        if _type_lot_field(driver, "input[id$=':ngp']", ngp, "Code NGP"):
+            try:
+                _safe_click(driver, driver.find_element(By.CSS_SELECTOR, "button[id$='btn_add_ngp']"))
+                time.sleep(1)
+                _settle(driver)
+            except Exception as e:
+                print(f"         ⚠️  Ajout NGP: {e}")
+        if present():
+            print(f"         ✓ NGP {ngp} ajouté")
+            return True
+        print(f"         ⚠️  Tentative {attempt + 1}/3: NGP absent de la liste après ajout")
+    return False
+
+
+def fill_and_confirm_lot_line(driver, ligne_no, p, p_brut, marque, nature='courrier e-commerce', ngp='9999'):
+    """Lot ouvert, onglet 'Lignes marchandises' affiché: ouvre la ligne `ligne_no`, re-saisit
+    contenants / poids / marque / nature / NGP, clique 'Valider' et relit le tableau.
+    True si le tableau montre ensuite les bons contenants et poids."""
+    try:
+        link = WebDriverWait(driver, 10).until(EC.presence_of_element_located((By.XPATH,
+            "//tbody[contains(@id, 'ligne_section_form') and contains(@id, '_data')]"
+            f"/tr[@data-ri]/td[1]/a[normalize-space()='{ligne_no}']")))
+        _safe_click(driver, link)
+        time.sleep(1)
+        _settle(driver)
+        WebDriverWait(driver, 10).until(EC.visibility_of_element_located(
+            (By.CSS_SELECTOR, "input[id$=':nbrContenants']")))
+    except Exception as e:
+        print(f"         ❌ Ligne {ligne_no} introuvable dans le lot: {e}")
+        return False
+
+    p_int = int(round(float(p)))
+    p_brut_f = float(p_brut)
+    ok = _type_lot_field(driver, "input[id$=':nbrContenants']", str(p_int), "Nombre contenants",
+                         expected_number=p_int)
+    ok = _type_lot_field(driver, "input[id$=':poidBru_input']", str(p_brut_f), "Poids brut",
+                         expected_number=p_brut_f, hidden_css="input[id$=':poidBru_hinput']") and ok
+    ok = _type_lot_field(driver, "textarea[id$=':marqueLib']", marque, "Marque") and ok
+    ok = _type_lot_field(driver, "textarea[id$=':marchand']", nature, "Nature marchandise") and ok
+    ok = _ensure_lot_line_ngp(driver, ngp) and ok
+    if not ok:
+        print(f"         ❌ Champs de la ligne {ligne_no} non confirmés — ligne non validée")
+        return False
+
+    try:
+        _settle(driver, 5)
+        _safe_click(driver, WebDriverWait(driver, 10).until(
+            EC.presence_of_element_located((By.CSS_SELECTOR, "button[id$='btn_confirmer_ligne']"))))
+        time.sleep(1.5)
+        _settle(driver)
+    except Exception as e:
+        print(f"         ❌ Clic 'Valider' ligne: {e}")
+        return False
+
+    lines = read_lot_lines(driver) or []
+    line = next((l for l in lines if l['ligne'] == str(ligne_no)), None)
+    if _lot_line_ok(line, p_int, p_brut_f):
+        print(f"         ✅ Ligne {ligne_no} enregistrée: {p_int} contenants, {line['poids']} kg")
+        return True
+    print(f"         ❌ Ligne {ligne_no} toujours incorrecte après 'Valider' (lu: {line})")
+    return False
+
+
+def ensure_lot_line_saved(driver, p, p_brut, marque, ligne_no=1):
+    """Juste après 'Valider' de la ligne d'un nouveau lot: relit le tableau des lignes.
+    Si la ligne a été enregistrée vide / fausse (0 contenant, 0 kg), la corrige sur place.
+    True si la ligne est bonne (ou si le tableau ne peut pas être lu: on ne bloque pas)."""
+    _settle(driver)
+    lines = read_lot_lines(driver)
+    if lines is None:
+        print("      ℹ️  Tableau des lignes non lisible — vérification ignorée")
+        return True
+    line = next((l for l in lines if l['ligne'] == str(ligne_no)), None)
+    if _lot_line_ok(line, p, p_brut):
+        print(f"      ✓ Ligne {ligne_no} vérifiée dans le lot: {line['contenants']:g} contenants, {line['poids']:g} kg")
+        return True
+    print(f"      ⚠️  Ligne {ligne_no} mal enregistrée par BADR (lu: {line}) — correction sur place...")
+    if line is None:
+        return False
+    return fill_and_confirm_lot_line(driver, ligne_no, p, p_brut, marque)
+
+
+def repair_ed_lot_lines(driver, wait, lot_errors, expected_lots, marque, index_fallback=True):
+    """
+    Corrige chaque ligne signalée par BADR: onglet LTA → lot N° → 'Lignes marchandises' →
+    ligne → re-saisie → 'Valider'. expected_lots = [{'reference', 'p', 'p_brut'}] dans
+    l'ordre de création (N° 1..n). Les valeurs attendues sont retrouvées par la référence
+    du lot; sinon (si index_fallback) par sa position N°. Retourne le nombre de lignes corrigées.
+    """
+    _accept_open_alerts(driver)
+    if not _ensure_in_ed_iframe(driver) or not open_ed_tab(driver, wait, 'mainTab:tab4', 'LTA'):
+        return 0
+    by_reference = {e['reference']: e for e in expected_lots}
+    fixed = 0
+    for err in lot_errors:
+        print(f"\n      🔧 Lot N°{err['lot']} - ligne {err['ligne']}: {err['message'] or 'erreur'}")
+        reference = open_ed_lot_by_numero(driver, err['lot'])
+        if reference is None:
+            continue
+        expected = by_reference.get(reference)
+        if expected is None and index_fallback and 1 <= err['lot'] <= len(expected_lots):
+            expected = expected_lots[err['lot'] - 1]
+        if expected is None:
+            print(f"         ❌ Lot {reference}: pas un lot créé par l'application — correction manuelle")
+            continue
+        if _open_lignes_marchandises_tab(driver) and fill_and_confirm_lot_line(
+                driver, err['ligne'], expected['p'], expected['p_brut'], marque):
+            fixed += 1
+    return fixed
+
+
+def repair_lot_errors_and_revalidate(driver, wait, error_texts, expected_lots, marque,
+                                     index_fallback=True, max_rounds=2):
+    """
+    Après VALIDER de l'ED: si BADR signale des lignes de lot (ex. 'NGP non renseigné'),
+    les corrige puis SAUVEGARDER + VALIDER à nouveau, sur le MÊME ED (pas de nouvel ED).
+    Returns: (validated: bool, remaining_error_texts: list)
+    """
+    errors = list(error_texts or [])
+    for round_no in range(1, max_rounds + 1):
+        lot_errors = parse_lot_line_errors(errors)
+        if not lot_errors:
+            return False, errors
+        print(f"\n   🔧 BADR signale {len(lot_errors)} ligne(s) de lot à corriger "
+              f"(passe {round_no}/{max_rounds}) — correction dans le même ED, pas de nouvel ED")
+        fixed = repair_ed_lot_lines(driver, wait, lot_errors, expected_lots, marque, index_fallback)
+        if fixed == 0:
+            print("      ❌ Aucune ligne corrigée — pas de nouvelle validation (correction manuelle)")
+            return False, errors
+        if fixed < len(lot_errors):
+            print(f"      ⚠️  {fixed}/{len(lot_errors)} ligne(s) corrigée(s) — nouvelle validation quand même")
+        try:
+            _settle(driver)
+            click_ed_menu_action(driver, wait, 'SAUVEGARDER', 'secure_174')
+            time.sleep(3)
+            _settle(driver)
+            click_ed_menu_action(driver, wait, 'VALIDER', 'secure_176')
+            time.sleep(4)
+            _settle(driver)
+            time.sleep(2)
+        except Exception as e:
+            print(f"      ❌ SAUVEGARDER / VALIDER après correction: {e}")
+            return False, errors
+        errors = read_ed_error_texts(driver)
+        if not errors:
+            print("      ✅ ED validé après correction des lignes de lot")
+            return True, []
+        print(f"      ❌ BADR: {errors[0]}")
+    return False, errors
+
+
 def fix_ed_quantites(driver, wait, target_poids=None, target_contenants=None):
     """
     Onglet Quantités de l'ED ouvert: corrige 'Poids brut total (Kg)' et 'Nombre total
@@ -2608,6 +2949,10 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                     # Attendre que le blocker disparaisse après validation
                     wait_for_ui_blocker_disappear(driver, timeout=10)
                     time.sleep(2)
+
+                    # Relire la ligne enregistrée (BADR l'a parfois gardée vide) → correction sur place
+                    if not ensure_lot_line_saved(driver, dum_data['p'], dum_data['p_brut'], lta_reference_existing):
+                        raise Exception("Ligne lot non enregistrée correctement")
                     
                     print(f"   ✅ Lot {dum_index} créé!")
                     lot_creation_successful = True  # Mark success - exit while loop
@@ -2790,6 +3135,24 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                     error_msg = [e for e in driver.find_elements(
                         By.CSS_SELECTOR, "div.ui-messages-error-detail, span.ui-messages-error-detail")
                         if e.is_displayed() and e.text.strip()]
+
+            # Ligne(s) de lot mal enregistrée(s) → corriger dans CE MÊME ED puis revalider.
+            # Seuls les lots créés ici sont corrigés (les N° incluent les lots bloqués existants).
+            lot_line_texts = [e.text.strip() for e in error_msg if e.is_displayed() and e.text.strip()]
+            if parse_lot_line_errors(lot_line_texts):
+                expected_lots = []
+                for i, d in enumerate(dum_lots_data, start=1):
+                    if lot_ref_base is not None:
+                        suffix = d['split_id'] if d.get('is_split') and d.get('split_id') else d['dum_number']
+                        reference = f"{lot_ref_base}/{suffix}"
+                    else:
+                        reference = f"{lta_reference_existing}/{i}"
+                    expected_lots.append({'reference': reference, 'p': d['p'], 'p_brut': d['p_brut']})
+                validated, _remaining = repair_lot_errors_and_revalidate(
+                    driver, wait, lot_line_texts, expected_lots, lta_reference_existing, index_fallback=False)
+                error_msg = [] if validated else ([e for e in driver.find_elements(
+                    By.CSS_SELECTOR, "div.ui-messages-error-detail, span.ui-messages-error-detail")
+                    if e.is_displayed() and e.text.strip()] or error_msg)
 
             if error_msg and len(error_msg) > 0:
                 error_text = error_msg[0].text.strip()
@@ -6551,6 +6914,11 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                         # Attendre que le blocker disparaisse après validation
                         wait_for_ui_blocker_disappear(driver, timeout=10)
                         time.sleep(2)
+
+                        # Relire la ligne enregistrée: BADR l'a parfois gardée vide (0 contenant,
+                        # 0 kg, sans NGP) alors que le formulaire était rempli → correction sur place.
+                        if not ensure_lot_line_saved(driver, dum_data['p'], dum_data['p_brut'], lta_reference_clean):
+                            raise Exception("Ligne lot non enregistrée correctement")
                         
                         print(f"   ✅ Lot {dum_index} créé avec succès!")
                         lot_creation_successful = True  # Mark success - exit while loop
@@ -6751,6 +7119,22 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                     error_message = error_details[0].text.strip()
                     error_detected = True
                     print(f"      ❌ Erreur détectée: {error_message}")
+
+            # ED.15.1b: Ligne(s) de lot mal enregistrée(s) (ex. "Lot numéro [10] - Ligne lot
+            # numéro : [1] : NGP non renseigné") → corriger dans CE MÊME ED puis revalider.
+            if error_detected:
+                error_texts = read_ed_error_texts(driver) or [error_message]
+                if parse_lot_line_errors(error_texts):
+                    expected_lots = [
+                        {'reference': f"{lta_reference_clean}/{d['split_index'] if d.get('is_split') else i}",
+                         'p': d['p'], 'p_brut': d['p_brut']}
+                        for i, d in enumerate(dum_lots_data, start=1)]
+                    validated, remaining = repair_lot_errors_and_revalidate(
+                        driver, wait, error_texts, expected_lots, lta_reference_clean)
+                    if validated:
+                        error_detected = False
+                    elif remaining:
+                        error_message = remaining[0]
             
             # ED.15.2: Si erreur, créer fichier d'erreur
             if error_detected:
@@ -6870,6 +7254,9 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                         f.write(f"- Nombre de lots créés: {len(dum_lots_data)}\n")
                         f.write(f"- Nombre de DUMs traités: {len(dum_lots_data)}\n")
                         f.write(f"- Dernière action: Click sur VALIDER\n\n")
+                        if sauvegarde_reference:
+                            f.write(f"RÉFÉRENCE ED SAUVEGARDÉE (non validée): {sauvegarde_reference}\n")
+                            f.write(f"→ corriger cet ED dans BADR et le valider (ne pas en créer un nouveau)\n\n")
                         f.write(f"STATUT: Échec de validation\n")
                         f.write(f"Action recommandée: Vérifier les données saisies et réessayer manuellement\n")
                     
@@ -6878,7 +7265,9 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                     
                     driver.switch_to.default_content()
                     return_to_home_after_error(driver)
-                    return False
+                    # L'ED est déjà SAUVEGARDÉ dans BADR: le recréer depuis l'accueil ferait un
+                    # 2e ED en double (et refaire tous les lots) → pas de restart complet.
+                    return ED_CREATE_BUSINESS_ERROR
             
             # ED.15.3: Si succès, extraire la référence de déclaration
             print("      ✓ Validation réussie - extraction de la référence...")
@@ -8242,6 +8631,10 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                     # Attendre que le blocker disparaisse après validation
                     wait_for_ui_blocker_disappear(driver, timeout=10)
                     time.sleep(2)
+
+                    # Relire la ligne enregistrée (BADR l'a parfois gardée vide) → correction sur place
+                    if not ensure_lot_line_saved(driver, dum_data['p'], dum_data['p_brut'], lta_reference_format1):
+                        raise Exception("Ligne lot non enregistrée correctement")
                     
                     print(f"   ✅ Lot {dum_index} créé avec succès!")
                     lot_creation_successful = True  # Mark success - exit while loop
@@ -8349,7 +8742,18 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                     if non_empty_errors:
                         error_message = non_empty_errors[0]
                         print(f"   ❌ Erreur validation: {error_message}")
-                        raise Exception("Validation error")
+                        validated = False
+                        # Ligne(s) de lot mal enregistrée(s) → corriger dans CE MÊME ED puis revalider
+                        if parse_lot_line_errors(non_empty_errors):
+                            expected_lots = [
+                                {'reference': f"{lta_reference_format1}/"
+                                              f"{d['split_id'] if d.get('is_split') and d.get('split_id') else d['dum_number']}",
+                                 'p': d['p'], 'p_brut': d['p_brut']}
+                                for d in dum_lots_data]
+                            validated, _remaining = repair_lot_errors_and_revalidate(
+                                driver, wait, non_empty_errors, expected_lots, lta_reference_format1)
+                        if not validated:
+                            raise Exception("Validation error")
                     else:
                         print("   ℹ️  Conteneur d'erreur sans message (ignoré)")
             
@@ -11699,14 +12103,14 @@ def process_lta_folder(driver, lta_folder_path, lta_name):
                     ed_success = True
                     break
                 if ed_result is ED_CREATE_BUSINESS_ERROR:
-                    print("   ⚠️  Échec validation ED (erreur métier, ex. poids / E2800124) — pas de nouvelle tentative ED.")
+                    print("   ⚠️  Échec validation ED déjà sauvegardé (ex. poids E2800124, ligne de lot) — pas de nouvel ED.")
                     print("      Correction manuelle requise. Passage au LTA suivant.")
                     break
                 print(f"   ❌ ED tentative {ed_attempt + 1}/{MAX_ED_RESTARTS} échouée")
             
             if not ed_success:
                 if ed_result is ED_CREATE_BUSINESS_ERROR:
-                    print("❌ Etat de Dépotage — validation métier échouée (voir fichier error-weight-mismatch ou log).")
+                    print("❌ Etat de Dépotage — validation échouée (voir fichier -----------error-* du LTA ou log).")
                 else:
                     print("❌ Échec création Etat de Dépotage après tous les restarts - Arrêt du traitement")
                 return 0
@@ -12694,14 +13098,14 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
                 ed_success = True
                 break
             if ed_result is ED_CREATE_BUSINESS_ERROR:
-                print("   ⚠️  Échec validation ED (erreur métier, ex. poids / E2800124) — pas de nouvelle tentative ED.")
+                print("   ⚠️  Échec validation ED déjà sauvegardé (ex. poids E2800124, ligne de lot) — pas de nouvel ED.")
                 print("      Correction manuelle requise. Passage au LTA suivant.")
                 break
             print(f"   ❌ ED tentative {ed_attempt + 1}/{MAX_ED_RESTARTS} échouée")
         
         if not ed_success:
             if ed_result is ED_CREATE_BUSINESS_ERROR:
-                print("❌ Etat de Dépotage — validation métier échouée (voir fichier error-weight-mismatch ou log).")
+                print("❌ Etat de Dépotage — validation échouée (voir fichier -----------error-* du LTA ou log).")
             else:
                 print("❌ Échec création Etat de Dépotage après tous les restarts")
             return False

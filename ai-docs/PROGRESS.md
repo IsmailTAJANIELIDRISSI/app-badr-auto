@@ -4,6 +4,32 @@ _Populated as we work. Each entry = problem + solution + files changed._
 
 ---
 
+## 2026-12-14 — ED: lot enregistré vide ("NGP non renseigné") → correction dans le même ED, plus de restart complet
+
+**Problème:** ED de 26 lots (10eme LTA). Le log affichait "✅ Lot 10 créé avec succès" (64 contenants, 54 kg, NGP ajouté), mais dans BADR la ligne du lot 10 était vide: seul COLIS était choisi, avec 0 contenant, 0 kg, sans marque, nature ni NGP. À VALIDER, BADR répondait "Lot numéro [10] - Ligne lot numéro : [1] : NGP non renseigné". L'app relançait alors TOUT l'ED depuis l'accueil (RESTART COMPLET ED 2/2): les 26 lots étaient recréés et un 2e ED était créé alors que le 1er était déjà SAUVEGARDÉ.
+- Cause du "succès" affiché: le script affichait SUCCÈS dès le clic sur "Valider" de la ligne, sans relire ce que BADR avait enregistré.
+
+**Solution (`badr_login_test.py`):**
+1. **Après "Valider" de chaque ligne de lot** (flux standard, partiel et blocage): `ensure_lot_line_saved` relit le tableau "Lignes marchandises" du lot.
+   - Si contenants ou poids sont faux ou à 0, elle rouvre la ligne, re-saisit tout (contenants, poids avec Tab pour remplir le champ caché, marque, nature, NGP s'il manque dans la liste), clique Valider et relit.
+   - Si c'est encore faux, le lot passe par la reprise existante: suppression du lot à moitié créé puis recréation.
+   - Si le tableau est illisible, la vérification est ignorée, sans bloquer.
+2. **À VALIDER de l'ED**, si BADR cite "Lot numéro [N] - Ligne lot numéro : [M]": `repair_lot_errors_and_revalidate` corrige dans le MÊME ED.
+   - Chemin: onglet LTA → lot N° N (pagination si besoin) → onglet "Lignes marchandises" → ligne M → re-saisie → Valider → SAUVEGARDER → VALIDER.
+   - Jusqu'à 2 passes, car BADR peut citer un autre lot ensuite. Pas de nouvelle validation si aucune ligne n'a pu être corrigée.
+   - Les valeurs attendues sont retrouvées par la référence du lot. En blocage, seuls les lots créés par l'app sont touchés: les N° y incluent les lots bloqués existants.
+3. **Erreur de validation après SAUVEGARDER (flux standard):** retour `ED_CREATE_BUSINESS_ERROR`, donc pas de RESTART COMPLET (qui créait un ED en double). Le fichier `-----------error-validating-ds-*.txt` donne la référence de l'ED sauvegardé, à corriger dans BADR.
+
+**Testé** sur une maquette BADR (HTML de l'ED fourni par l'utilisateur), dans un vrai Edge headless: 10/10.
+- lecture du message;
+- ligne vide corrigée sur place, ligne correcte non touchée;
+- VALIDER → lot 10 corrigé → VALIDER → lot 13 (page 2) corrigé → VALIDER OK, avec 2 sauvegardes sur le même ED;
+- blocage: un lot non créé par l'app n'est pas modifié.
+
+**Non testé en live BADR.**
+
+---
+
 ## 2026-12-11 — Annexe mn19.pdf refusée: BADR renvoie une page complète (erreur serveur) — diagnostic amélioré
 
 **Constat:** DUM 19, le LTA s'annexe, mais `mn19.pdf` échoue 3 fois. BADR répond HTTP 200 avec une PAGE COMPLÈTE ("Base Automatisée des Douanes en Réseau … Traitement en cours"), et non la réponse AJAX normale: signe d'une erreur côté serveur à la réception du fichier. Même schéma qu'au 5eme LTA (DUM 12, MN), où la page affichait "Une erreur interne au système BADR s'est produite (référence …)". Le script n'y est pour rien: l'envoi part bien. Hypothèse principale: ce fichier mn précis pose problème à BADR (taille, PDF abîmé ou protégé).

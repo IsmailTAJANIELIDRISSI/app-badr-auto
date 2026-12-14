@@ -4,6 +4,11 @@ Last updated: 2026-11-04
 
 ## Recently Fixed
 
+- **2026-12-14 — ED: lot enregistré vide ("Lot numéro [N] - Ligne lot numéro : [M] : NGP non renseigné").**
+  - Chaque ligne de lot est relue après "Valider", et corrigée sur place si BADR l'a gardée vide.
+  - À VALIDER de l'ED, la ligne citée est corrigée dans le même ED (onglet LTA → lot N → Lignes marchandises → ligne M), puis SAUVEGARDER + VALIDER.
+  - Plus de RESTART COMPLET après SAUVEGARDER, ce qui évite un ED en double.
+  - Flux: standard, partiel, blocage. File: `badr_login_test.py`. Testé sur maquette, **non testé en live BADR**. See PROGRESS.md.
 - **2026-12-11 — Annexe mn19.pdf: page complète renvoyée par BADR (erreur serveur).** Diagnostic amélioré (réponse entière, message d'erreur extrait, taille du fichier). **À faire:** vérifier taille/état de mn19.pdf et l'annexer à la main. File: `badr_login_test.py`. See PROGRESS.md.
 - **2026-12-11 — Edge caché derrière une autre app → menus BADR introuvables.** Options anti-mise en veille ajoutées au lancement d'Edge (comme Playwright) + les 4 `--disable-features` fusionnés en un seul (Edge n'en gardait qu'un). File: `badr_login_test.py`. See PROGRESS.md.
 - **2026-12-10 — "'utf-8' codec can't decode byte 0xe9" au lancement d'une phase (autre PC).** Cause: Python absent sur ce PC → message du Microsoft Store en encodage Windows. L'app vérifie maintenant Python avant chaque phase (message clair) et lit la sortie avec `errors='replace'`. File: `gui/utils/script_manager.py` (rebuild de l'exe). See PROGRESS.md.
