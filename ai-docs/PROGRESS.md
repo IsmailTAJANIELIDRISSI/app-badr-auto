@@ -43,6 +43,18 @@ _Populated as we work. Each entry = problem + solution + files changed._
 - À la question sur le partiel 2 (ED 6757E), choisir: corriger les lots de l'ED dans BADR (`/2` → `/2/2` = 84.8 kg; `/11/1` → `/11` = 87 kg), ou l'annuler et laisser la Phase 1 le recréer.
 - Supprimer aussi la déclaration du DUM 1 arrêtée en Phase 2.
 
+**Fait finalement (pas d'annulation possible dans BADR: pénalités douane).** L'ED 6757 E (partiel 2) reste tel quel.
+- L'utilisateur a créé à la main l'ED du partiel 1 (DS MEAD 9389 A, signé **5956 H**), avec 2 lots:
+  - `/1` = 133 P, 104 kg;
+  - `/11/2` = 17 P, 10.2 kg.
+- `11eme LTA_partial_config.json` est réécrit pour refléter BADR. Copie de l'ancien fichier dans le scratchpad de la session.
+  - `partial_type: normal`;
+  - partiel 1 = DUM 1 + DUM 11/2 (114.2 kg / 150 P, `signed_series` 5956 H);
+  - partiel 2 inchangé (`signed_series` 6757 E);
+  - `split_dums` 11 = 11/1 (76.8 kg / 128 P) + 11/2 (10.2 kg / 17 P).
+- Vérifié avec `get_dum_preapurement_lots`: les 11 DUMs = poids/P du DUM; total 1059 kg / 1450 P.
+- **Ne pas re-sauvegarder la config partielle de ce LTA dans le dialogue**: il recalculerait DUM 1 + DUM 2/1.
+
 ---
 
 ## 2026-12-14 — ED: lot enregistré vide ("NGP non renseigné") → correction dans le même ED, plus de restart complet
