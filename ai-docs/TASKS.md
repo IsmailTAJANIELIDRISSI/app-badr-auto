@@ -4,6 +4,10 @@ Last updated: 2026-11-04
 
 ## Recently Fixed
 
+- **2026-12-14 — Config partielle: partiel 114.2 kg classé "exception" (DS MEAD sans ED) à tort.**
+  - Un partiel seul plus léger que le plus gros DUM n'est une exception que s'il est plus léger que le DUM 1. Sinon il contient le DUM 1 entier: c'est un partiel normal, avec un ED créé.
+  - Re-sauvegarder une config qui change les lots d'un partiel déjà validé affiche une question (garder l'ED / le recréer / annuler).
+  - File: `gui/screens/partial_config_dialog.py` (**rebuild exe**). **À faire pour le 11eme LTA (235-99178074):** re-sauvegarder la config, puis corriger ou annuler l'ED 6757E du partiel 2. See PROGRESS.md.
 - **2026-12-14 — ED: lot enregistré vide ("Lot numéro [N] - Ligne lot numéro : [M] : NGP non renseigné").**
   - Chaque ligne de lot est relue après "Valider", et corrigée sur place si BADR l'a gardée vide.
   - À VALIDER de l'ED, la ligne citée est corrigée dans le même ED (onglet LTA → lot N → Lignes marchandises → ligne M), puis SAUVEGARDER + VALIDER.

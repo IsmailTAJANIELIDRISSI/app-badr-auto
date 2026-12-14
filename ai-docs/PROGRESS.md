@@ -4,6 +4,47 @@ _Populated as we work. Each entry = problem + solution + files changed._
 
 ---
 
+## 2026-12-14 — Config partielle: partiel 114.2 kg classé "exception" (DS MEAD) à tort
+
+**Cas:** LTA 235-99178074 (11eme LTA), 11 DUMs pour 1059 kg (DUM 1 = 104 kg, plus gros DUM = DUM 3 = 119 kg). Partiel 1 = 114.2 kg / 6 colis, partiel 2 = 944.8 kg / 58 colis.
+- Le dialogue a classé le partiel 1 en **exception**: DS MEAD dédouanée à l'aéroport, sans ED.
+- Résultat: partiel 1 = "DUM 1 = 104 kg", et 10.2 kg perdus. Partiel 2 = DUM 2 → DUM 10 entiers + "DUM 11/1 = 76.8 kg" (DUM 11 coupé pour rien).
+- Phase 2, Préapurement DS de DUM 1: DS MEAD 114.2 kg / 6 contenants contre 104 kg / 133 attendus → "DIVERGENCE DÉTECTÉE".
+
+**Cause:**
+- La règle d'exception était "poids du partiel < poids du PLUS GROS DUM" (114.2 < 119).
+- Or la répartition exception prend toujours le partiel dans le DUM 1: `min(114.2, 104)`, l'excédent est perdu.
+- Un partiel plus lourd que le DUM 1 contient le DUM 1 entier + une partie du DUM 2. C'est un partiel normal, qui a son propre ED.
+- Historique: la règle d'origine était "< plus PETIT DUM". Elle a été élargie à "< plus GROS DUM" (2026-05-06, multi-exception). Une règle "un seul morceau de DUM" a existé (2026-06-02), puis a été retirée le 2026-06-09 sans raison notée.
+
+**Solution (`gui/screens/partial_config_dialog.py`):**
+1. `_exception_partial_indices`: une seule règle pour l'aperçu et la sauvegarde.
+   - Candidats: poids < plus gros DUM (inchangé).
+   - Si un seul candidat, il n'est une exception que s'il est **plus léger que le DUM 1**: c'est là que la répartition exception le place.
+   - Ici, le partiel 1 devient normal: DUM 1 (104) + DUM 2/1 (10.2). Le partiel 2 reçoit DUM 2/2 (84.8) + DUM 3 → 11 entiers. Les 1059 kg sont répartis.
+   - Plusieurs candidats (cas 27 / 1222 / 26 kg): inchangé.
+2. **Checkpoint d'un partiel dont la répartition change.** La re-sauvegarde gardait `ds_validated` / `signed_series` dès que la DS était la même, même si les lots changeaient. Phase 2 aurait alors utilisé l'ED 6757E, dont les lots sont faux (DUM 2 = 95, DUM 11/1 = 76.8). Maintenant, si les lots (DUM, split, poids) changent, une question s'affiche avec l'ancienne et la nouvelle répartition:
+   - Oui = garder l'ED (corriger ses lots à la main dans BADR);
+   - Non = oublier l'ED (la Phase 1 en recrée un; annuler l'ancien dans BADR);
+   - Annuler = ne pas sauvegarder.
+
+**Testé** (vraies fonctions du dialogue et de Phase 1/2, chiffres de l'utilisateur): 15/15.
+- nouvelle répartition exacte;
+- exception 24 kg (< DUM 1) et multi-exception inchangées;
+- ancienne perte de 10.2 kg reproduite;
+- question Oui / Non / Annuler;
+- Phase 1: ED partiel 1 = 2 lots;
+- Phase 2: DUM 2 = lots `/2/1` (DS 9389 A) + `/2/2` (DS 9390 V).
+
+**Rebuild de l'exe nécessaire** (dossier `gui/`). Non testé en live BADR.
+
+**Pour ce LTA:** rouvrir la config partielle et re-sauvegarder.
+- Le lieu de chargement du partiel 1 devient obligatoire.
+- À la question sur le partiel 2 (ED 6757E), choisir: corriger les lots de l'ED dans BADR (`/2` → `/2/2` = 84.8 kg; `/11/1` → `/11` = 87 kg), ou l'annuler et laisser la Phase 1 le recréer.
+- Supprimer aussi la déclaration du DUM 1 arrêtée en Phase 2.
+
+---
+
 ## 2026-12-14 — ED: lot enregistré vide ("NGP non renseigné") → correction dans le même ED, plus de restart complet
 
 **Problème:** ED de 26 lots (10eme LTA). Le log affichait "✅ Lot 10 créé avec succès" (64 contenants, 54 kg, NGP ajouté), mais dans BADR la ligne du lot 10 était vide: seul COLIS était choisi, avec 0 contenant, 0 kg, sans marque, nature ni NGP. À VALIDER, BADR répondait "Lot numéro [10] - Ligne lot numéro : [1] : NGP non renseigné". L'app relançait alors TOUT l'ED depuis l'accueil (RESTART COMPLET ED 2/2): les 26 lots étaient recréés et un 2e ED était créé alors que le 1er était déjà SAUVEGARDÉ.

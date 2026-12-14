@@ -631,6 +631,27 @@ class PartialConfigDialog:
         
         return frame
     
+    def _exception_partial_indices(self, partial_weights):
+        """
+        Partiels 'exception' = dédouanés à l'aéroport par une DS MEAD, sans ED créé.
+        Candidats: poids < poids du plus gros DUM (fraction de DUM).
+        Un candidat SEUL est pris dans le DUM 1 par la répartition exception: ce n'est une
+        exception que s'il tient dans le DUM 1. Plus lourd (ex. partiel 114.2 kg, DUM 1 =
+        104 kg), il contient le DUM 1 entier + une partie du DUM 2 → partiel normal (ED
+        créé). Sinon la répartition exception perdait l'excédent et coupait un autre DUM
+        pour rien, et le Préapurement DS refusait la DS MEAD (114.2 kg ≠ 104 kg).
+        """
+        dums = self.lta_data.get('dums') or []
+        if not dums:
+            return []
+        max_dum_weight = max(dum['weight'] for dum in dums)
+        small = [i for i, w in enumerate(partial_weights) if w > 0 and w < max_dum_weight]
+        if len(small) == 1:
+            first_dum_weight = round(dums[0]['weight'], WEIGHT_DECIMALS)
+            if round(partial_weights[small[0]], WEIGHT_DECIMALS) >= first_dum_weight:
+                return []
+        return small
+
     def _update_distribution_preview(self):
         """Update the DUM distribution preview for all partials"""
         try:
@@ -692,13 +713,8 @@ class PartialConfigDialog:
                     dums_text.configure(state='disabled')
                 return
 
-            # Detect exception case: any partial weight < max DUM weight
-            # (means that partial contains only a fraction of a DUM — cleared at airport)
-            max_dum_weight = max(dum['weight'] for dum in self.lta_data['dums'])
-            small_partial_indices = [
-                i for i, w in enumerate(partial_weights)
-                if w > 0 and w < max_dum_weight
-            ]
+            # Detect exception case (partial = fraction of a DUM, cleared at the airport)
+            small_partial_indices = self._exception_partial_indices(partial_weights)
             is_exception_case = len(small_partial_indices) > 0
             small_partial_nums = [i + 1 for i in small_partial_indices]
 
@@ -1222,6 +1238,7 @@ class PartialConfigDialog:
             
             # Collect data from forms
             partials = []
+            changed_validated = []  # partiels déjà validés dont les lots ont changé
             total_weight_check = 0
             
             # First collect partial weights to calculate distribution
@@ -1237,11 +1254,7 @@ class PartialConfigDialog:
             # Get exception case positions if provided (same logic as in _update_distribution_preview)
             smallest_partial_positions = None
             smallest_partial_idx = None
-            max_dum_weight = max(dum['weight'] for dum in self.lta_data['dums'])
-            small_partial_indices = [
-                i for i, w in enumerate(partial_weights)
-                if w > 0 and w < max_dum_weight
-            ]
+            small_partial_indices = self._exception_partial_indices(partial_weights)
             is_exception_case = len(small_partial_indices) > 0
             small_partial_nums_set = [i + 1 for i in small_partial_indices]
 
@@ -1391,11 +1404,17 @@ class PartialConfigDialog:
                      if p.get('partial_number') == partial_num), None)
                 if (old_partial and str(old_partial.get('ds_serie', '')) == str(ds_serie)
                         and str(old_partial.get('ds_cle', '')).upper() == str(ds_cle).upper()):
-                    for key in ('ds_validated', 'signed_series'):
-                        if old_partial.get(key):
-                            new_partial[key] = old_partial[key]
+                    done = {k: old_partial[k] for k in ('ds_validated', 'signed_series') if old_partial.get(k)}
+                    if done and self._lots_signature(old_partial) != self._lots_signature(new_partial):
+                        # L'ED de ce partiel est déjà validé dans BADR avec l'ANCIENNE répartition:
+                        # ses lots ne correspondent plus aux nouveaux DUMs.
+                        changed_validated.append((partial_num, done, old_partial, new_partial))
+                    new_partial.update(done)
 
                 partials.append(new_partial)
+
+            if changed_validated and not self._confirm_changed_validated_partials(changed_validated, partials):
+                return
             
             # For multi-smallest exception: fix big partial positions =
             # total_positions - sum(exception partial positions)
@@ -1591,6 +1610,48 @@ class PartialConfigDialog:
             logger.error(f"Error saving partial config: {e}", exc_info=True)
             messagebox.showerror("Erreur", f"Erreur lors de la sauvegarde:\n{e}")
     
+    @staticmethod
+    def _lots_signature(partial):
+        """Lots de l'ED d'un partiel: [(DUM, split_id, poids)] — compare deux répartitions."""
+        return sorted((int(d.get('dum_number', 0)), str(d.get('split_id') or ''),
+                       round(float(d.get('weight', 0)), WEIGHT_DECIMALS))
+                      for d in partial.get('dums', []))
+
+    def _confirm_changed_validated_partials(self, changed, partials):
+        """
+        Un partiel dont l'ED est déjà validé (checkpoint) reçoit une autre répartition de DUMs:
+        l'ED de BADR garde les anciens lots. Demande quoi faire.
+          Oui     → garder le checkpoint (l'ED sera corrigé à la main dans BADR)
+          Non     → effacer le checkpoint: la Phase 1 créera de nouveau l'ED de ce partiel
+          Annuler → ne pas sauvegarder
+        """
+        def fmt(dums):
+            return ", ".join(f"DUM {d['dum_number']}{(' ' + d['split_id']) if d.get('split_id') else ''}"
+                             f"={float(d['weight']):.2f}kg" for d in dums)
+
+        lines = []
+        for num, done, old, new in changed:
+            lines.append(f"Partiel {num} — ED déjà validé: {done.get('ds_validated') or done.get('signed_series')}\n"
+                         f"  lots de l'ED (ancienne répartition): {fmt(old.get('dums', []))}\n"
+                         f"  nouvelle répartition: {fmt(new.get('dums', []))}")
+        answer = messagebox.askyesnocancel(
+            "ED déjà validé avec une autre répartition",
+            "La répartition des DUMs a changé pour un partiel dont l'Etat de Dépotage est déjà validé "
+            "dans BADR. Ses lots ne correspondent plus:\n\n" + "\n\n".join(lines) +
+            "\n\nOui = garder l'ED validé (corrigez ses lots à la main dans BADR avant la Phase 2)"
+            "\nNon = oublier cet ED: la Phase 1 en créera un nouveau (annulez l'ancien dans BADR)"
+            "\nAnnuler = ne pas sauvegarder",
+            parent=self.dialog)
+        if answer is None:
+            return False
+        if answer is False:
+            numbers = {num for num, *_ in changed}
+            for partial in partials:
+                if partial['partial_number'] in numbers:
+                    partial.pop('ds_validated', None)
+                    partial.pop('signed_series', None)
+        return True
+
     def _get_lta_reference(self):
         """Get LTA reference from LTA file and clean leading zeros"""
         try:
