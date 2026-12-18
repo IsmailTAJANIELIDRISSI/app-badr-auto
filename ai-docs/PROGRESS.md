@@ -4,6 +4,66 @@ _Populated as we work. Each entry = problem + solution + files changed._
 
 ---
 
+## 2026-12-18 — Rythme "humain" et garde-fous BADR (human_pacing.py)
+
+**But:** respecter les limites des systèmes de la douane. On ne change QUE la vitesse et la fréquence des actions. Les données saisies et le déroulé restent identiques.
+- Aucun plugin anti-détection, aucun changement de user-agent ou de flag webdriver, aucun proxy/VPN, aucun contournement de captcha.
+
+**Carte de l'app (avant):**
+- BADR n'est touché que par `badr_login_test.py`: 561 `time.sleep` fixes, 204 `.click()`, 118 `execute_script`, 115 `send_keys`, 13 `driver.get`, aucun thread.
+- Une seule connexion par lancement (`navigate_and_login`).
+- Points à risque:
+  - retries empilés sans backoff (2 s fixes, passe LTA à 5 s);
+  - restarts ED;
+  - re-upload d'annexes;
+  - aucune pause entre déclarations;
+  - le GUI peut lancer Phase 1 et Phase 2 en parallèle (deux sessions BADR).
+
+**Solution: un module central `human_pacing.py`** (réglages dans `config/pacing.json`, surcharge par variable d'env `PACING_<NOM>`):
+- Installé une seule fois (`hp.startup_guard(); hp.install()`): il enveloppe les méthodes Selenium (click, send_keys, submit, get, refresh, back, clics JS). Aucun site d'appel n'est réécrit un par un.
+- Avant chaque clic, navigation ou envoi: pause de réflexion (1–4 s), scroll dans la vue, attente visible/activé.
+- Longue pause (5–10 s) toutes les 8–12 actions.
+- Limiteur global: 8 actions/min et 12 déclarations/heure.
+- Frappe caractère par caractère (60–220 ms, un peu plus après espace/ponctuation, 0.3–1 s après le focus). Uniquement pour les champs texte de 2 à 200 caractères; pas pour les fichiers ni les touches spéciales.
+- Jamais deux fois le même délai.
+- Tous les `time.sleep` deviennent `hp.sleep`: même durée minimum, allongée au hasard de 0 à 30 % (jamais raccourcie).
+- Pause de 8–20 s entre deux déclarations (LTA Phase 1, DUM Phase 2, partiels).
+- Retries: backoff exponentiel avec jitter (30 s, 2 min, 5 min) pour les retries de lots, de DUM, les passes LTA, les restarts ED, les tentatives partielles et les re-uploads.
+- Session: si BADR renvoie vers la page de login, une seule reconnexion après une pause de 1–2 min (`ensure_badr_session`). Une deuxième fois → arrêt (code 4).
+- Un seul bot à la fois: verrou fichier `%LOCALAPPDATA%\MedAfrica\badr_bot.lock`. Un 2e lancement s'arrête (code 3).
+  - Pour bloquer entre plusieurs PC, mettre `lock_dir` sur un dossier partagé.
+- **Signes de blocage** déclenchent l'arrêt immédiat de toute activité BADR, une bannière d'avertissement et l'heure notée dans `badr_block_state.json`. Tout nouveau lancement est refusé pendant 45 min (code 2). Les signes:
+  - ERR_CONNECTION_RESET / REFUSED / TIMED_OUT;
+  - page 403/429/"too many requests";
+  - 3 requêtes AJAX refusées de suite.
+- Journal: chaque action BADR est horodatée dans `logs/badr_actions_*.csv`, avec un résumé en fin de lancement.
+- `python human_pacing.py --dry-run`: affiche la chronologie simulée sans ouvrir BADR.
+
+**Durée estimée (dry-run, réglages par défaut):**
+- ED de 26 lots: ≈ 15 min → ≈ 52 min (×3.4).
+- Phase 2 de 11 DUMs: ≈ 34 min → ≈ 120 min (×3.5).
+- Environ 7 actions/min.
+
+**Tests (Edge réel + page BADR simulée): 14/14 OK.**
+- Réparation des lots avec rythme installé.
+- Journal CSV.
+- Limiteur.
+- Frappe exacte.
+- Blocage AJAX / page refusée / page 403.
+- Disjoncteur.
+- Refus au démarrage pendant le cooldown.
+- Second bot refusé.
+
+**Fichiers:**
+- `human_pacing.py` (nouveau);
+- `config/pacing.json` (nouveau);
+- `badr_login_test.py`;
+- `.gitignore`.
+
+Pas de rebuild exe: le GUI lance `badr_login_test.py` depuis le disque, donc un `git pull` suffit. `enabled=false` dans `config/pacing.json` rend l'ancien rythme.
+
+---
+
 ## 2026-12-14 — Config partielle: partiel 114.2 kg classé "exception" (DS MEAD) à tort
 
 **Cas:** LTA 235-99178074 (11eme LTA), 11 DUMs pour 1059 kg (DUM 1 = 104 kg, plus gros DUM = DUM 3 = 119 kg). Partiel 1 = 114.2 kg / 6 colis, partiel 2 = 944.8 kg / 58 colis.

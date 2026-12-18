@@ -4,6 +4,20 @@ Last updated: 2026-11-04
 
 ## Recently Fixed
 
+- **2026-12-18 — Rythme humain + garde-fous BADR (`human_pacing.py`, réglages `config/pacing.json`).**
+  - Pauses de réflexion avant chaque action, longues pauses, 8 actions/min, 12 déclarations/h, frappe caractère par caractère, 8–20 s entre déclarations.
+  - Backoff 30 s / 2 min / 5 min sur tous les retries.
+  - Une seule reconnexion par lancement.
+  - Verrou "un seul bot à la fois".
+  - Arrêt + cooldown de 45 min sur signe de blocage (connexion coupée, 403/429).
+  - Journal CSV horodaté.
+  - `python human_pacing.py --dry-run`.
+  - Les données saisies ne changent pas.
+  - Un lancement prend environ ×3.5 plus longtemps.
+  - **À vérifier sur un vrai lancement:** le résumé de fin et `logs/badr_actions_*.csv`.
+  - **Si plusieurs PC utilisent BADR:** régler `lock_dir` sur un dossier partagé.
+  - See PROGRESS.md.
+
 - **2026-12-14 — Config partielle: partiel 114.2 kg classé "exception" (DS MEAD sans ED) à tort.**
   - Un partiel seul plus léger que le plus gros DUM n'est une exception que s'il est plus léger que le DUM 1. Sinon il contient le DUM 1 entier: c'est un partiel normal, avec un ED créé.
   - Re-sauvegarder une config qui change les lots d'un partiel déjà validé affiche une question (garder l'ED / le recréer / annuler).

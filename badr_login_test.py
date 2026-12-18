@@ -20,6 +20,7 @@ from datetime import datetime
 from dotenv import load_dotenv
 import json
 import psutil
+import human_pacing as hp  # rythme humain + garde-fous BADR (une seule source pour toutes les pauses)
 
 # Import file_utils for partial LTA configuration
 try:
@@ -107,7 +108,7 @@ def close_excel_file(file_path):
                                 proc.terminate()
                                 proc.wait(timeout=3)
                                 print(f"      ✓ Processus Excel fermé")
-                                time.sleep(1)  # Attendre que le fichier soit libéré
+                                hp.sleep(1)  # Attendre que le fichier soit libéré
                                 break
                     except (psutil.AccessDenied, psutil.NoSuchProcess):
                         continue
@@ -120,7 +121,7 @@ def close_excel_file(file_path):
         if remaining:
             print(f"      🔄 {len(remaining)} processus Excel encore actif(s) — fermeture forcée de tous les Excel...")
             os.system("taskkill /F /IM EXCEL.EXE >nul 2>&1")
-            time.sleep(1)
+            hp.sleep(1)
 
             max_attempts = 5
             for attempt in range(max_attempts):
@@ -129,7 +130,7 @@ def close_excel_file(file_path):
                 if not remaining:
                     break
                 if attempt < max_attempts - 1:
-                    time.sleep(1)
+                    hp.sleep(1)
                     os.system("taskkill /F /IM EXCEL.EXE >nul 2>&1")
 
             if remaining:
@@ -167,7 +168,7 @@ def force_kill_edge_processes():
     try:
         # Tuer tous les processus Edge
         os.system("taskkill /F /IM msedge.exe >nul 2>&1")
-        time.sleep(1)
+        hp.sleep(1)
         
         # Vérifier avec psutil que tous les processus sont terminés
         max_attempts = 5
@@ -177,7 +178,7 @@ def force_kill_edge_processes():
             if not edge_processes:
                 break
             if attempt < max_attempts - 1:
-                time.sleep(1)
+                hp.sleep(1)
                 os.system("taskkill /F /IM msedge.exe >nul 2>&1")
         
         if edge_processes:
@@ -203,7 +204,7 @@ def cleanup_old_profiles():
                                          if 'msedge' in p.info['name'].lower()]
                         if edge_processes:
                             # Attendre un peu plus si des processus sont encore actifs
-                            time.sleep(2)
+                            hp.sleep(2)
                         
                         shutil.rmtree(old_profile)
                         print(f"🧹 Nettoyé: {item}")
@@ -211,7 +212,7 @@ def cleanup_old_profiles():
                     except PermissionError as e:
                         if retry < max_retries - 1:
                             # Fichier verrouillé, attendre et réessayer
-                            time.sleep(2)
+                            hp.sleep(2)
                             # Essayer de tuer les processus Edge qui pourraient verrouiller le fichier
                             force_kill_edge_processes()
                         else:
@@ -222,7 +223,7 @@ def cleanup_old_profiles():
                         if retry == max_retries - 1:
                             pass
                         else:
-                            time.sleep(1)
+                            hp.sleep(1)
     except Exception as e:
         # Ignorer les erreurs de listing
         pass
@@ -434,7 +435,7 @@ def start_fresh_edge():
     
     print("🔄 Fermeture des instances Edge existantes...")
     force_kill_edge_processes()
-    time.sleep(2)
+    hp.sleep(2)
     
     cleanup_old_profiles()
     
@@ -475,7 +476,7 @@ def start_fresh_edge():
     ]
     
     subprocess.Popen(command)
-    time.sleep(6)  # Augmenté de 4 à 6 secondes pour laisser Edge se stabiliser complètement
+    hp.sleep(6)  # Augmenté de 4 à 6 secondes pour laisser Edge se stabiliser complètement
     
     print("✓ Edge lancé avec un profil vierge")
     return profile_path, debug_port
@@ -548,7 +549,7 @@ def connect_to_edge(debug_port):
             
             if attempt < max_connection_attempts - 1:
                 print(f"   ⏳ Attente du port de debug... (tentative {attempt + 1}/{max_connection_attempts})")
-                time.sleep(2)
+                hp.sleep(2)
             else:
                 print(f"❌ Port de debug {debug_port} non accessible après {max_connection_attempts} tentatives")
                 return None
@@ -643,7 +644,7 @@ def navigate_and_login(driver):
             # Champ contient autre chose - nettoyer et ressaisir
             print(f"   ⚠️  Champ contient '{current_value[:3]}...' - nettoyage...")
             password_field.clear()
-            time.sleep(0.5)
+            hp.sleep(0.5)
             password_field.send_keys(BADR_PASSWORD)
             print("✓ Mot de passe saisi (après nettoyage)")
         else:
@@ -657,11 +658,11 @@ def navigate_and_login(driver):
             print(f"   ⚠️  ATTENTION: Valeur finale incorrecte (longueur: {len(final_value)} vs attendu: {len(BADR_PASSWORD)})")
             # Dernière tentative de correction
             password_field.clear()
-            time.sleep(0.5)
+            hp.sleep(0.5)
             password_field.send_keys(BADR_PASSWORD)
             print("   ✓ Correction appliquée")
         
-        time.sleep(1)
+        hp.sleep(1)
         
         # ÉTAPE 2: Cliquer sur le bouton de connexion
         print("\n🖱️ Clic sur Connexion...")
@@ -670,7 +671,7 @@ def navigate_and_login(driver):
         )
         login_button.click()
         print("✓ Connexion cliquée - attente de redirection...")
-        time.sleep(5)  # Attendre le chargement
+        hp.sleep(5)  # Attendre le chargement
         
         # ÉTAPE 3: Vérifier s'il y a une session active
         print("\n🔍 Vérification session active...")
@@ -680,7 +681,7 @@ def navigate_and_login(driver):
             print("⚠️  Session active détectée!")
             print("🔄 Clic pour désactiver l'ancienne session...")
             session_link.click()
-            time.sleep(5)
+            hp.sleep(5)
             print("✓ Ancienne session désactivée, redirection vers accueil")
         except Exception as e:
             # Pas de session active, connexion normale
@@ -839,7 +840,7 @@ def _write_excel_cell_atomic(excel_path, cell_position, value, sheet_name='Summa
             break
         except PermissionError:
             if _r < _replace_retries - 1:
-                time.sleep(2)
+                hp.sleep(2)
             else:
                 raise
 
@@ -885,14 +886,14 @@ def save_dum_series_to_excel(lta_folder_path, dum_number, serie):
 
     # Close Excel only once before the first attempt
     close_excel_file(generated_excel_path)
-    time.sleep(1.5)
+    hp.sleep(1.5)
 
     for attempt in range(max_retries):
         try:
             if attempt > 0:
                 print(f"      🔄 Tentative {attempt + 1}/{max_retries}...")
                 close_excel_file(generated_excel_path)
-                time.sleep(retry_delay)
+                hp.sleep(retry_delay)
 
             _write_excel_cell_atomic(generated_excel_path, cell_position, serie)
 
@@ -1047,7 +1048,7 @@ def open_ed_tab(driver, wait, tab_id, label):
                 try:
                     if btn.is_displayed():
                         btn.click()
-                        time.sleep(0.3)
+                        hp.sleep(0.3)
                 except Exception:
                     pass
             tab_link = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, f"a[href='#{tab_id}']")))
@@ -1056,14 +1057,14 @@ def open_ed_tab(driver, wait, tab_id, label):
                 tab_link.click()
             except Exception:
                 driver.execute_script("arguments[0].click();", tab_link)
-            time.sleep(2)
+            hp.sleep(2)
             wait_for_ui_blocker_disappear(driver, timeout=10)
             if driver.find_element(By.ID, tab_id).is_displayed():
                 print(f"      ✓ Onglet {label} ouvert")
                 return True
         except Exception as e:
             print(f"      ⚠️  Tentative {attempt + 1}/3 ouverture onglet {label}: {e}")
-            time.sleep(1)
+            hp.sleep(1)
     print(f"      ❌ Impossible d'ouvrir l'onglet {label}")
     return False
 
@@ -1126,7 +1127,7 @@ def read_ed_lots_table(driver):
         first_btn = driver.find_element(By.CSS_SELECTOR, "span.ui-paginator-first")
         if "ui-state-disabled" not in (first_btn.get_attribute("class") or ""):
             first_btn.click()
-            time.sleep(2)
+            hp.sleep(2)
             wait_for_ui_blocker_disappear(driver, timeout=5)
     except Exception:
         pass
@@ -1159,7 +1160,7 @@ def read_ed_lots_table(driver):
             if "ui-state-disabled" in (next_btn.get_attribute("class") or ""):
                 break
             next_btn.click()
-            time.sleep(2)
+            hp.sleep(2)
             wait_for_ui_blocker_disappear(driver, timeout=5)
         except Exception:
             break
@@ -1177,7 +1178,7 @@ def _accept_open_alerts(driver, max_alerts=3):
             alert.accept()
             accepted += 1
             print(f"         ✓ Alerte acceptée: {text[:80]}")
-            time.sleep(1)
+            hp.sleep(1)
         except Exception:
             break
     return accepted
@@ -1195,7 +1196,7 @@ def _ensure_in_ed_iframe(driver):
         frames = driver.find_elements(By.ID, "iframeMenu") or driver.find_elements(By.TAG_NAME, "iframe")
         if frames:
             driver.switch_to.frame(frames[0])
-            time.sleep(1)
+            hp.sleep(1)
         return bool(driver.find_elements(By.CSS_SELECTOR, "a[href='#mainTab:tab4']"))
     except Exception:
         return False
@@ -1211,7 +1212,7 @@ def _delete_lot_by_reference(driver, wait, lot_reference):
         first_btn = driver.find_element(By.CSS_SELECTOR, "span.ui-paginator-first")
         if "ui-state-disabled" not in (first_btn.get_attribute("class") or ""):
             first_btn.click()
-            time.sleep(2)
+            hp.sleep(2)
     except Exception:
         pass
     for _page in range(50):
@@ -1226,9 +1227,9 @@ def _delete_lot_by_reference(driver, wait, lot_reference):
                 if len(cells) < 3 or cells[2].text.strip() != lot_reference:
                     continue
                 cells[0].find_element(By.TAG_NAME, "a").click()
-                time.sleep(2)
+                hp.sleep(2)
                 wait.until(EC.element_to_be_clickable((By.ID, "mainTab:btn_supprimer_lot"))).click()
-                time.sleep(3)
+                hp.sleep(3)
                 _accept_open_alerts(driver)
                 print(f"         🗑️  Lot incomplet {lot_reference} supprimé (il va être recréé)")
                 return True
@@ -1240,7 +1241,7 @@ def _delete_lot_by_reference(driver, wait, lot_reference):
             if "ui-state-disabled" in (next_btn.get_attribute("class") or ""):
                 break
             next_btn.click()
-            time.sleep(2)
+            hp.sleep(2)
         except Exception:
             break
     return False
@@ -1275,7 +1276,7 @@ def recover_ed_lot_form(driver, wait, lot_reference=None):
                 link.click()
             except Exception:
                 driver.execute_script("arguments[0].click();", link)
-            time.sleep(1.5)
+            hp.sleep(1.5)
             _accept_open_alerts(driver)
             try:
                 wait_for_ui_blocker_disappear(driver, timeout=10)
@@ -1371,7 +1372,7 @@ def _lots_paginator_click(driver, kind):
             if "ui-state-disabled" in (buttons[0].get_attribute("class") or ""):
                 return False
             _safe_click(driver, buttons[0])
-            time.sleep(1.5)
+            hp.sleep(1.5)
             _settle(driver)
             return True
     return False
@@ -1397,7 +1398,7 @@ def open_ed_lot_by_numero(driver, numero):
                     continue
                 reference = cells[2].text.strip()
                 _safe_click(driver, cells[0].find_element(By.TAG_NAME, "a"))
-                time.sleep(1.5)
+                hp.sleep(1.5)
                 _settle(driver)
                 print(f"         ✓ Lot N°{numero} ouvert ({reference})")
                 return reference
@@ -1415,7 +1416,7 @@ def _open_lignes_marchandises_tab(driver):
         link = WebDriverWait(driver, 10).until(
             EC.presence_of_element_located((By.CSS_SELECTOR, "a[href='#mainTab:detailLot:cnt_tab1']")))
         _safe_click(driver, link)
-        time.sleep(1)
+        hp.sleep(1)
         _settle(driver)
         return True
     except Exception as e:
@@ -1462,7 +1463,7 @@ def _type_lot_field(driver, css, text, label, expected_number=None, hidden_css=N
             field.send_keys(text)
             if hidden_css:
                 field.send_keys(Keys.TAB)  # l'inputNumber recopie la valeur dans son champ caché
-            time.sleep(0.5)
+            hp.sleep(0.5)
             value = (driver.find_element(By.CSS_SELECTOR, css).get_attribute("value") or '').strip()
             ok = (abs((_parse_badr_number(value) or -1) - expected_number) < 0.01
                   if expected_number is not None else value == text)
@@ -1475,7 +1476,7 @@ def _type_lot_field(driver, css, text, label, expected_number=None, hidden_css=N
             print(f"         ⚠️  Tentative {attempt + 1}/3 {label}: lu '{value}' au lieu de '{text}'")
         except Exception as e:
             print(f"         ⚠️  Tentative {attempt + 1}/3 {label}: {e}")
-        time.sleep(0.5)
+        hp.sleep(0.5)
     return False
 
 
@@ -1492,7 +1493,7 @@ def _ensure_lot_line_ngp(driver, ngp='9999'):
         if _type_lot_field(driver, "input[id$=':ngp']", ngp, "Code NGP"):
             try:
                 _safe_click(driver, driver.find_element(By.CSS_SELECTOR, "button[id$='btn_add_ngp']"))
-                time.sleep(1)
+                hp.sleep(1)
                 _settle(driver)
             except Exception as e:
                 print(f"         ⚠️  Ajout NGP: {e}")
@@ -1512,7 +1513,7 @@ def fill_and_confirm_lot_line(driver, ligne_no, p, p_brut, marque, nature='courr
             "//tbody[contains(@id, 'ligne_section_form') and contains(@id, '_data')]"
             f"/tr[@data-ri]/td[1]/a[normalize-space()='{ligne_no}']")))
         _safe_click(driver, link)
-        time.sleep(1)
+        hp.sleep(1)
         _settle(driver)
         WebDriverWait(driver, 10).until(EC.visibility_of_element_located(
             (By.CSS_SELECTOR, "input[id$=':nbrContenants']")))
@@ -1537,7 +1538,7 @@ def fill_and_confirm_lot_line(driver, ligne_no, p, p_brut, marque, nature='courr
         _settle(driver, 5)
         _safe_click(driver, WebDriverWait(driver, 10).until(
             EC.presence_of_element_located((By.CSS_SELECTOR, "button[id$='btn_confirmer_ligne']"))))
-        time.sleep(1.5)
+        hp.sleep(1.5)
         _settle(driver)
     except Exception as e:
         print(f"         ❌ Clic 'Valider' ligne: {e}")
@@ -1623,12 +1624,12 @@ def repair_lot_errors_and_revalidate(driver, wait, error_texts, expected_lots, m
         try:
             _settle(driver)
             click_ed_menu_action(driver, wait, 'SAUVEGARDER', 'secure_174')
-            time.sleep(3)
+            hp.sleep(3)
             _settle(driver)
             click_ed_menu_action(driver, wait, 'VALIDER', 'secure_176')
-            time.sleep(4)
+            hp.sleep(4)
             _settle(driver)
-            time.sleep(2)
+            hp.sleep(2)
         except Exception as e:
             print(f"      ❌ SAUVEGARDER / VALIDER après correction: {e}")
             return False, errors
@@ -1688,12 +1689,12 @@ def fix_ed_quantites(driver, wait, target_poids=None, target_contenants=None):
                 field.send_keys(Keys.DELETE)
                 field.send_keys(text)
                 field.send_keys(Keys.TAB)
-                time.sleep(1)
+                hp.sleep(1)
                 wait_for_ui_blocker_disappear(driver, timeout=5)
                 return True
             except Exception as e:
                 print(f"         ⚠️  Tentative {attempt + 1}/3 saisie {field_id}: {e}")
-                time.sleep(1)
+                hp.sleep(1)
         return False
 
     all_ok = True
@@ -1777,9 +1778,9 @@ def retry_validation_with_system_contenants(driver, wait, error_text, quantites_
         return False
     try:
         click_ed_menu_action(driver, wait, 'SAUVEGARDER', 'secure_174')
-        time.sleep(3)
+        hp.sleep(3)
         click_ed_menu_action(driver, wait, 'VALIDER', 'secure_176')
-        time.sleep(6)
+        hp.sleep(6)
     except Exception as e:
         print(f"      ❌ Erreur nouvelle sauvegarde/validation: {e}")
     return True
@@ -1835,10 +1836,10 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                 EC.element_to_be_clickable((By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]//a[contains(text(), 'MISE EN DOUANE')]"))
             )
             driver.execute_script("arguments[0].scrollIntoView(true);", mise_en_douane_link)
-            time.sleep(0.5)
+            hp.sleep(0.5)
             mise_en_douane_link.click()
             print("   ✓ Menu 'MISE EN DOUANE' ouvert")
-            time.sleep(2)
+            hp.sleep(2)
         except Exception as e:
             print(f"   ⚠️  Menu 'MISE EN DOUANE' déjà ouvert ou erreur: {e}")
             # Continuer car le menu peut déjà être ouvert
@@ -1850,7 +1851,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
             )
             modifier_declaration_link.click()
             print("   ✓ Sous-menu 'Modifier une Déclaration' ouvert")
-            time.sleep(1)
+            hp.sleep(1)
         except Exception as e:
             print(f"   ❌ Erreur ouverture 'Modifier une Déclaration': {e}")
             return_to_home_after_error(driver)
@@ -1863,7 +1864,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
             )
             etat_depotage_link.click()
             print("   ✓ Sous-menu 'Etat de Dépotage' ouvert")
-            time.sleep(1)
+            hp.sleep(1)
         except Exception as e:
             print(f"   ❌ Erreur ouverture 'Etat de Dépotage': {e}")
             return_to_home_after_error(driver)
@@ -1876,7 +1877,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
             )
             voyage_aerien_link.click()
             print("   ✓ Lien 'Voyage Aérien' cliqué")
-            time.sleep(3)
+            hp.sleep(3)
         except Exception as e:
             print(f"   ❌ Erreur clic 'Voyage Aérien': {e}")
             return_to_home_after_error(driver)
@@ -1890,7 +1891,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
             )
             driver.switch_to.frame(iframe)
             print("   ✓ Iframe chargé")
-            time.sleep(2)
+            hp.sleep(2)
         except Exception as e:
             print(f"   ❌ Erreur basculement iframe: {e}")
             return_to_home_after_error(driver)
@@ -1913,7 +1914,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                 checkbox_box = driver.find_element(By.CSS_SELECTOR, "div#rootForm\\:enregistreeID div.ui-chkbox-box")
                 checkbox_box.click()
                 print("      ✓ Case 'Déclaration enregistrée' décochée")
-                time.sleep(0.5)
+                hp.sleep(0.5)
             else:
                 print("      ✓ Case 'Déclaration enregistrée' déjà décochée")
         except Exception as e:
@@ -1930,7 +1931,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
             bureau_input.clear()
             bureau_input.send_keys("301")
             print("      ✓ Bureau: 301")
-            time.sleep(0.3)
+            hp.sleep(0.3)
         except Exception as e:
             print(f"      ❌ Erreur saisie bureau: {e}")
             return_to_home_after_error(driver)
@@ -1944,7 +1945,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
             regime_input.clear()
             regime_input.send_keys("000")
             print("      ✓ Régime: 000")
-            time.sleep(0.3)
+            hp.sleep(0.3)
         except Exception as e:
             print(f"      ❌ Erreur saisie régime: {e}")
             return_to_home_after_error(driver)
@@ -1959,7 +1960,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
             current_year = str(time.strftime("%Y"))
             annee_input.send_keys(current_year)
             print(f"      ✓ Année: {current_year}")
-            time.sleep(0.3)
+            hp.sleep(0.3)
         except Exception as e:
             print(f"      ❌ Erreur saisie année: {e}")
             return_to_home_after_error(driver)
@@ -1973,7 +1974,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
             serie_input.clear()
             serie_input.send_keys(shipper_data['serie'])
             print(f"      ✓ Série: {shipper_data['serie']}")
-            time.sleep(0.3)
+            hp.sleep(0.3)
         except Exception as e:
             print(f"      ❌ Erreur saisie série: {e}")
             return_to_home_after_error(driver)
@@ -1987,7 +1988,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
             cle_input.clear()
             cle_input.send_keys(shipper_data['cle'])
             print(f"      ✓ Clé: {shipper_data['cle']}")
-            time.sleep(0.3)
+            hp.sleep(0.3)
         except Exception as e:
             print(f"      ❌ Erreur saisie clé: {e}")
             return_to_home_after_error(driver)
@@ -2000,7 +2001,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
             )
             valider_btn.click()
             print("      ✓ Bouton 'Valider' cliqué")
-            time.sleep(4)  # Attendre le chargement de l'ED existant
+            hp.sleep(4)  # Attendre le chargement de l'ED existant
         except Exception as e:
             print(f"      ❌ Erreur clic validation: {e}")
             return_to_home_after_error(driver)
@@ -2071,7 +2072,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
             )
             lta_tab.click()
             print("      ✓ Onglet LTA ouvert")
-            time.sleep(2)
+            hp.sleep(2)
         except Exception as e:
             print(f"      ❌ Erreur navigation onglet LTA: {e}")
             return_to_home_after_error(driver)
@@ -2155,7 +2156,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
             
             try:
                 # Attendre que le tableau soit chargé
-                time.sleep(1)
+                hp.sleep(1)
                 
                 # STRATÉGIE: Supprimer UN lot à la fois, puis re-scanner
                 # pour éviter les erreurs "stale element"
@@ -2237,7 +2238,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                                 
                                 # Cliquer sur le lien N°
                                 numero_link.click()
-                                time.sleep(2)
+                                hp.sleep(2)
                                 
                                 # Attendre que les boutons d'action apparaissent
                                 supprimer_btn = wait.until(
@@ -2245,7 +2246,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                                 )
                                 supprimer_btn.click()
                                 print(f"         ✓ Lot N°{numero_text} supprimé")
-                                time.sleep(3)  # Attendre que le DOM se rafraîchisse
+                                hp.sleep(3)  # Attendre que le DOM se rafraîchisse
                                 
                                 lots_deleted_count += 1
                                 lot_deleted_on_this_scan = True
@@ -2276,7 +2277,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         # Cliquer sur suivant
                         next_icon = next_btn.find_element(By.CSS_SELECTOR, "span.ui-icon-seek-next")
                         next_icon.click()
-                        time.sleep(2)
+                        hp.sleep(2)
                         page_number += 1
                         
                     except:
@@ -2464,7 +2465,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
             while not lot_creation_successful and retry_attempt < MAX_LOT_RETRIES:
                 if retry_attempt > 0:
                     print(f"\n   🔄 RETRY lot {dum_index} - Tentative {retry_attempt + 1}/{MAX_LOT_RETRIES}...")
-                    time.sleep(2)  # Pause before retry
+                    hp.backoff_pause(retry_attempt, f"lot {dum_index}")
                 # Référence du lot de CETTE tentative (None tant qu'elle n'est pas calculée):
                 # utilisée par recover_ed_lot_form pour ne supprimer que ce lot-ci, jamais le précédent.
                 lot_reference = None
@@ -2479,7 +2480,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         )
                         nouveau_lot_btn.click()
                         print(f"      ✓ Bouton 'Nouveau' cliqué")
-                        time.sleep(2)
+                        hp.sleep(2)
                     except Exception as e:
                         print(f"      ❌ Erreur clic 'Nouveau': {e}")
                         raise Exception("Lot creation error")
@@ -2503,7 +2504,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         
                         # Attendre que le blocker UI disparaisse après le clic "Nouveau"
                         wait_for_ui_blocker_disappear(driver, timeout=10)
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                         
                         # Retry avec plusieurs tentatives pour saisir la référence
                         reference_entered = False
@@ -2513,7 +2514,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                             try:
                                 if ref_attempt > 0:
                                     print(f"         🔄 Tentative saisie référence {ref_attempt + 1}/{max_ref_attempts}...")
-                                    time.sleep(1)
+                                    hp.sleep(1)
                                     wait_for_ui_blocker_disappear(driver, timeout=5)
                                 
                                 # Attendre que le champ soit présent ET interactable
@@ -2529,7 +2530,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                                 
                                 # Scroll vers l'élément pour s'assurer qu'il est visible
                                 driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", ref_lot_input)
-                                time.sleep(0.3)
+                                hp.sleep(0.3)
                                 
                                 # Attendre que le blocker disparaisse avant de saisir
                                 wait_for_ui_blocker_disappear(driver, timeout=3)
@@ -2537,7 +2538,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                                 # Essayer de saisir avec Selenium
                                 try:
                                     ref_lot_input.clear()
-                                    time.sleep(0.2)
+                                    hp.sleep(0.2)
                                     ref_lot_input.send_keys(lot_reference)
                                     
                                     # Vérifier que la valeur a été saisie correctement
@@ -2580,7 +2581,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                             except Exception as e:
                                 if ref_attempt < max_ref_attempts - 1:
                                     print(f"         ⚠️  Tentative {ref_attempt + 1} échouée: {e}")
-                                    time.sleep(1)
+                                    hp.sleep(1)
                                 else:
                                     print(f"      ❌ Erreur saisie référence après {max_ref_attempts} tentatives: {e}")
                                     raise
@@ -2588,7 +2589,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         if not reference_entered:
                             raise Exception(f"Impossible de saisir la référence après {max_ref_attempts} tentatives")
                         
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                     except Exception as e:
                         print(f"      ❌ Erreur saisie référence: {e}")
                         raise Exception("Field entry error")
@@ -2601,7 +2602,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         ligne_input.clear()
                         ligne_input.send_keys("1")
                         print(f"      ✓ Ligne dépotée: 1")
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                     except Exception as e:
                         print(f"      ❌ Erreur saisie ligne: {e}")
                         raise Exception("Field entry error")
@@ -2614,7 +2615,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         radio_box = driver.find_element(By.XPATH, "//input[@id='mainTab:detailLot:entete_section_form:radioChoixDestinataire:1']/parent::div/following-sibling::div[@class='ui-radiobutton-box ui-widget ui-corner-all ui-state-default']")
                         radio_box.click()
                         print(f"      ✓ ICE sélectionné")
-                        time.sleep(2)
+                        hp.sleep(2)
                     except Exception as e:
                         print(f"      ⚠️  Erreur radio ICE: {e}")
                         # Méthode JS alternative
@@ -2625,7 +2626,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                                 var event = new Event('change', { bubbles: true });
                                 radio.dispatchEvent(event);
                             """)
-                            time.sleep(2)
+                            hp.sleep(2)
                             print(f"      ✓ ICE sélectionné (JS)")
                         except:
                             pass
@@ -2637,7 +2638,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         try:
                             if ice_attempt > 0:
                                 print(f"         🔄 Tentative ICE {ice_attempt + 1}/3...")
-                                time.sleep(1)
+                                hp.sleep(1)
                                 wait_for_ui_blocker_disappear(driver, timeout=3)
                             
                             # Re-find element on each attempt to avoid stale element
@@ -2647,7 +2648,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                             wait.until(EC.element_to_be_clickable((By.ID, "mainTab:detailLot:entete_section_form:id_ice")))
                             
                             wait_for_ui_blocker_disappear(driver, timeout=3)
-                            time.sleep(0.2)
+                            hp.sleep(0.2)
                             
                             ice_input.clear()
                             ice_input.send_keys("000230731000088")
@@ -2655,7 +2656,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                             
                             # Tab pour déclencher validation
                             ice_input.send_keys(Keys.TAB)
-                            time.sleep(3)
+                            hp.sleep(3)
                             ice_entered = True
                             break
                             
@@ -2678,7 +2679,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         )
                         valider_lot_btn.click()
                         print(f"      ✓ En-tête validé")
-                        time.sleep(4)
+                        hp.sleep(4)
                     except Exception as e:
                         print(f"      ❌ Erreur validation en-tête: {e}")
                         raise Exception("Validation error")
@@ -2692,7 +2693,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         )
                         nouveau_ligne_btn.click()
                         print(f"      ✓ Bouton 'Nouveau' ligne cliqué")
-                        time.sleep(2)
+                        hp.sleep(2)
                     except Exception as e:
                         print(f"      ❌ Erreur 'Nouveau' ligne: {e}")
                         raise Exception("Field entry error")
@@ -2704,7 +2705,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         )
                         contenant_input.clear()
                         contenant_input.send_keys("colis")
-                        time.sleep(1)
+                        hp.sleep(1)
                         
                         contenant_suggestion = wait.until(
                             EC.element_to_be_clickable((By.CSS_SELECTOR, "li.ui-autocomplete-item"))
@@ -2712,7 +2713,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         contenant_suggestion.click()
                         print(f"      ✓ Type contenant: colis")
                         # Wait for AJAX update after type contenant selection
-                        time.sleep(2)
+                        hp.sleep(2)
                     except Exception as e:
                         print(f"      ❌ Erreur type contenant: {e}")
                         raise Exception("Field entry error")
@@ -2723,7 +2724,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                     for attempt in range(3):
                         try:
                             if attempt > 0:
-                                time.sleep(0.5)
+                                hp.sleep(0.5)
                                 wait_for_ui_blocker_disappear(driver, timeout=3)
                             
                             # Re-find element on each attempt
@@ -2733,15 +2734,15 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                             
                             # Clear multiple times to ensure field is empty
                             nombre_input.clear()
-                            time.sleep(0.2)
+                            hp.sleep(0.2)
                             nombre_input.send_keys(Keys.CONTROL + "a")
                             nombre_input.send_keys(Keys.DELETE)
-                            time.sleep(0.2)
+                            hp.sleep(0.2)
                             
                             # Send the value
                             nbr_contenants_value = str(int(dum_data['p']))  # Ensure integer
                             nombre_input.send_keys(nbr_contenants_value)
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                             
                             # Re-find element before verification to avoid stale element
                             nombre_input_verify = driver.find_element(By.ID, "mainTab:detailLot:ligne_section_form:nbrContenants")
@@ -2773,7 +2774,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                     for attempt in range(3):
                         try:
                             if attempt > 0:
-                                time.sleep(0.5)
+                                hp.sleep(0.5)
                                 wait_for_ui_blocker_disappear(driver, timeout=3)
                             
                             # Re-find element on each attempt
@@ -2782,19 +2783,19 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                             )
                             
                             wait_for_ui_blocker_disappear(driver, timeout=3)
-                            time.sleep(0.2)
+                            hp.sleep(0.2)
                             
                             # Clear multiple times to ensure field is empty
                             poids_input.clear()
-                            time.sleep(0.2)
+                            hp.sleep(0.2)
                             poids_input.send_keys(Keys.CONTROL + "a")
                             poids_input.send_keys(Keys.DELETE)
-                            time.sleep(0.2)
+                            hp.sleep(0.2)
                             
                             # Send the value (keep decimals)
                             poids_brut_value = str(float(dum_data['p_brut']))  # Ensure float
                             poids_input.send_keys(poids_brut_value)
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                             
                             # Re-find element before verification to avoid stale element
                             poids_input_verify = driver.find_element(By.ID, "mainTab:detailLot:ligne_section_form:poidBru_input")
@@ -2841,7 +2842,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         marque_input.clear()
                         marque_input.send_keys(lta_reference_existing)
                         print(f"      ✓ Marque: {lta_reference_existing}")
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                     except Exception as e:
                         print(f"      ❌ Erreur marque: {e}")
                         raise Exception("Field entry error")
@@ -2854,7 +2855,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         nature_input.clear()
                         nature_input.send_keys("courrier e-commerce")
                         print(f"      ✓ Nature: courrier e-commerce")
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                     except Exception as e:
                         print(f"      ❌ Erreur nature: {e}")
                         raise Exception("Field entry error")
@@ -2867,7 +2868,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         ngp_input.clear()
                         ngp_input.send_keys("9999")
                         print(f"      ✓ Code NGP: 9999")
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                     except Exception as e:
                         print(f"      ❌ Erreur NGP: {e}")
                         raise Exception("Field entry error")
@@ -2879,7 +2880,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         )
                         ajouter_ngp_btn.click()
                         print(f"      ✓ NGP ajouté")
-                        time.sleep(1)
+                        hp.sleep(1)
                     except Exception as e:
                         print(f"      ❌ Erreur ajout NGP: {e}")
                         raise Exception("Field entry error")
@@ -2892,11 +2893,11 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         try:
                             if val_attempt > 0:
                                 print(f"         🔄 Tentative validation {val_attempt + 1}/3...")
-                                time.sleep(1)
+                                hp.sleep(1)
                             
                             # Attendre que le blocker UI disparaisse
                             wait_for_ui_blocker_disappear(driver, timeout=10)
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                             
                             # Re-chercher le bouton à chaque tentative (évite stale element)
                             valider_ligne_btn = wait.until(
@@ -2905,7 +2906,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                             
                             # Scroll into view
                             driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", valider_ligne_btn)
-                            time.sleep(0.3)
+                            hp.sleep(0.3)
                             
                             # Attendre que le blocker disparaisse avant de cliquer
                             wait_for_ui_blocker_disappear(driver, timeout=5)
@@ -2948,7 +2949,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                     
                     # Attendre que le blocker disparaisse après validation
                     wait_for_ui_blocker_disappear(driver, timeout=10)
-                    time.sleep(2)
+                    hp.sleep(2)
 
                     # Relire la ligne enregistrée (BADR l'a parfois gardée vide) → correction sur place
                     if not ensure_lot_line_saved(driver, dum_data['p'], dum_data['p_brut'], lta_reference_existing):
@@ -2977,7 +2978,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                             # No need to recreate lot - fields will be refilled in next attempt
                             try:
                                 wait_for_ui_blocker_disappear(driver, timeout=5)
-                                time.sleep(1)
+                                hp.sleep(1)
                             except:
                                 pass
                             continue  # Retry the lot in while loop
@@ -2988,7 +2989,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                             # No need to recreate lot - validation will be retried
                             try:
                                 wait_for_ui_blocker_disappear(driver, timeout=5)
-                                time.sleep(1)
+                                hp.sleep(1)
                             except:
                                 pass
                             continue  # Retry the lot in while loop
@@ -3035,7 +3036,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                 print("      ✓ Bouton 'SAUVEGARDER' cliqué (via ID)")
             ED_SAVE_CLICKED['value'] = True  # un ED est désormais enregistré dans BADR
 
-            time.sleep(3)  # Attendre la sauvegarde
+            hp.sleep(3)  # Attendre la sauvegarde
             print("      ✓ Etat de Dépotage sauvegardé")
             
         except Exception as e:
@@ -3049,9 +3050,9 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
         for extract_attempt in range(3):
             try:
                 if extract_attempt > 0:
-                    time.sleep(1)
+                    hp.sleep(1)
                 
-                time.sleep(2)  # Attendre que la référence s'affiche
+                hp.sleep(2)  # Attendre que la référence s'affiche
                 
                 # Re-find reference table on each attempt
                 reference_table = driver.find_element(By.CSS_SELECTOR, "table.reference")
@@ -3106,7 +3107,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                 valider_link.click()
                 print("      ✓ Bouton 'VALIDER' cliqué (via ID)")
             
-            time.sleep(4)  # Attendre la validation
+            hp.sleep(4)  # Attendre la validation
             
         except Exception as e:
             print(f"      ❌ Erreur validation: {e}")
@@ -3120,7 +3121,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
         
         # Vérifier messages de succès/erreur
         try:
-            time.sleep(2)
+            hp.sleep(2)
             
             # Chercher erreurs
             error_msg = driver.find_elements(By.CSS_SELECTOR, "div.ui-messages-error-detail, span.ui-messages-error-detail")
@@ -3212,7 +3213,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
             for extract_attempt in range(3):
                 try:
                     if extract_attempt > 0:
-                        time.sleep(1)
+                        hp.sleep(1)
                     
                     # Re-find reference table on each attempt
                     reference_table = wait.until(
@@ -3347,7 +3348,7 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                 accueil_btn.click()
             except:
                 driver.execute_script("arguments[0].click();", accueil_btn)
-            time.sleep(2)
+            hp.sleep(2)
         except:
             pass
         
@@ -3673,7 +3674,7 @@ def wait_for_ui_blocker_disappear(driver, timeout=10):
             if not blocker_visible:
                 return True
             
-            time.sleep(0.3)
+            hp.sleep(0.3)
         
         # Timeout atteint
         return False
@@ -3753,7 +3754,7 @@ def _wait_ajax_idle(driver, timeout=15):
                 return True
         except Exception:
             return True
-        time.sleep(0.3)
+        hp.sleep(0.3)
     return False
 
 
@@ -3770,14 +3771,14 @@ def _ensure_annex_fields_committed(driver, wait):
         if not (date_value or '').strip():
             print("         ⚠️  Date vide avant l'envoi — nouvelle sélection de la date du jour")
             wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "button.ui-datepicker-trigger"))).click()
-            time.sleep(1)
+            hp.sleep(1)
             wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "td.ui-datepicker-today a"))).click()
-            time.sleep(0.5)
+            hp.sleep(0.5)
             _wait_ajax_idle(driver, timeout=15)
     except Exception:
         pass
     wait_for_ui_blocker_disappear(driver, timeout=10)
-    time.sleep(1)
+    hp.sleep(1)
 
 
 def upload_annex_file(driver, wait, absolute_path, filename, label, debug_dir=None, max_attempts=3):
@@ -3794,7 +3795,7 @@ def upload_annex_file(driver, wait, absolute_path, filename, label, debug_dir=No
     for attempt in range(1, max_attempts + 1):
         if attempt > 1:
             print(f"         🔄 Re-upload {label} (tentative {attempt}/{max_attempts})...")
-            time.sleep(2)
+            hp.backoff_pause(attempt - 1, f"envoi {label}")
             wait_for_ui_blocker_disappear(driver, timeout=8)
 
         # Type / référence / date doivent être enregistrés par BADR AVANT l'envoi du fichier
@@ -3825,7 +3826,7 @@ def upload_annex_file(driver, wait, absolute_path, filename, label, debug_dir=No
             print("         ✓ Upload terminé (blocker disparu)")
         else:
             print("         ⚠️  Timeout blocker upload")
-        time.sleep(2)
+        hp.sleep(2)
 
         # Fichier resté en attente dans le composant (envoi non automatique) → bouton d'envoi
         try:
@@ -3835,7 +3836,7 @@ def upload_annex_file(driver, wait, absolute_path, filename, label, debug_dir=No
                     btn.click()
                     print("         ✓ Bouton d'envoi du composant cliqué (fichier en attente)")
                     wait_for_ui_blocker_disappear(driver, timeout=12)
-                    time.sleep(2)
+                    hp.sleep(2)
                     break
         except Exception:
             pass
@@ -3913,7 +3914,7 @@ def verify_uploaded_files(driver, expected_filenames, timeout=15):
                     empty_cells = rows[0].find_elements(By.TAG_NAME, "td")
                     if empty_cells and empty_cells[0].get_attribute("colspan"):
                         # Still empty - wait and retry
-                        _time.sleep(1)
+                        _hp.sleep(1)
                         continue
                 
                 # Collect filenames visible in column 2 (index 1)
@@ -3935,10 +3936,10 @@ def verify_uploaded_files(driver, expected_filenames, timeout=15):
                 if not missing:
                     return True, []
                 
-                _time.sleep(1)
+                _hp.sleep(1)
                 
             except Exception as row_err:
-                _time.sleep(1)
+                _hp.sleep(1)
         
         # Final check after timeout
         try:
@@ -4094,13 +4095,40 @@ def mark_dum_as_error_in_excel(lta_folder_path, dum_number, serie=None, is_busin
                 return
 
         close_excel_file(generated_excel_path)
-        time.sleep(1.5)
+        hp.sleep(1.5)
 
         _write_excel_cell_atomic(generated_excel_path, cell, error_value)
         print(f"      ✓ Marqueur '{error_label}' ajouté en {cell}: {error_value}")
 
     except Exception as e:
         print(f"      ⚠️  Erreur marquage Excel: {e}")
+
+_SESSION_RELOGINS = {'count': 0}
+
+
+def ensure_badr_session(driver):
+    """
+    Entre deux éléments (LTA / partiel / DUM): si BADR nous a ramenés à la page de connexion
+    (session expirée), une seule reconnexion par run, après une pause. Une 2e expiration
+    arrête le run (on ne se reconnecte jamais en boucle).
+    """
+    try:
+        driver.switch_to.default_content()
+        url = driver.current_url or ''
+    except Exception:
+        return
+    if '/badr/Login' not in url:
+        return
+    if _SESSION_RELOGINS['count'] >= 1:
+        print("\n🛑 Session BADR expirée une 2e fois — arrêt du run (pas de reconnexion en boucle).")
+        raise SystemExit(4)
+    _SESSION_RELOGINS['count'] += 1
+    print("\n🔐 Session BADR expirée — une seule reconnexion pour ce run, après une pause...")
+    hp.long_wait(60, 120, "avant reconnexion")
+    if not navigate_and_login(driver):
+        print("🛑 Reconnexion BADR impossible — arrêt du run.")
+        raise SystemExit(4)
+
 
 def return_to_home_after_error(driver):
     """
@@ -4120,13 +4148,13 @@ def return_to_home_after_error(driver):
         try:
             driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
             print("      ✓ Navigation directe vers accueil")
-            time.sleep(3)
+            hp.sleep(3)
         except Exception as btn_err:
             print(f"      ⚠️  Erreur clic bouton: {btn_err}")
             # Fallback: navigation directe
             try:
                 driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
-                time.sleep(3)
+                hp.sleep(3)
                 print("      ✓ Navigation directe vers accueil")
             except Exception as nav_err:
                 print(f"      ❌ Erreur navigation: {nav_err}")
@@ -4148,7 +4176,7 @@ def refresh_and_retry_navigation(driver, wait):
         
         # Redirect to accueil
         driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
-        time.sleep(3)
+        hp.sleep(3)
         print("      ✓ Page accueil rafraîchie")
         return True
     except Exception as e:
@@ -4242,13 +4270,13 @@ def recover_browser_to_home(driver):
             alert = driver.switch_to.alert
             print(f"      ✓ Alerte fermée: {alert.text[:80]}")
             alert.accept()
-            time.sleep(1)
+            hp.sleep(1)
         except Exception:
             break
     try:
         driver.switch_to.default_content()
         driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
-        time.sleep(3)
+        hp.sleep(3)
         print("      ✓ Retour à l'accueil")
     except Exception as e:
         print(f"      ⚠️  Retour accueil: {e}")
@@ -4703,7 +4731,7 @@ def type_and_verify_field(driver, wait, locator_value, value, field_label, max_a
             )
             field.clear()
             field.send_keys(value)
-            time.sleep(0.3)
+            hp.sleep(0.3)
 
             # Relire le champ pour CONFIRMER que la saisie a bien été prise en compte
             actual = (field.get_attribute('value') or '').strip()
@@ -4713,12 +4741,12 @@ def type_and_verify_field(driver, wait, locator_value, value, field_label, max_a
 
             print(f"      ⚠️  {field_label}: valeur non confirmée (attendu='{value}', trouvé='{actual}') — tentative {attempt}/{max_attempts}")
             if attempt < max_attempts:
-                time.sleep(0.5)
+                hp.sleep(0.5)
 
         except Exception as e:
             print(f"      ⚠️  {field_label}: erreur saisie (tentative {attempt}/{max_attempts}): {e}")
             if attempt < max_attempts:
-                time.sleep(0.5)
+                hp.sleep(0.5)
 
     print(f"      ❌ {field_label}: échec de saisie confirmée après {max_attempts} tentatives")
     return False
@@ -4750,7 +4778,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
         print("\n⏳ Vérification que la page est prête...")
         try:
             # Attendre que la page soit stable (pas de chargement en cours)
-            time.sleep(2)
+            hp.sleep(2)
             
             # Vérifier que le menu principal est présent
             wait.until(
@@ -4759,7 +4787,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             print("   ✓ Page d'accueil prête")
         except Exception as e:
             print(f"   ⚠️  Page pas complètement chargée: {e}")
-            time.sleep(2)
+            hp.sleep(2)
         
         # ==================================================================
         # ÉTAPE ED.0b: Navigation vers "Etat de Dépotage - Voyage Aérien"
@@ -4772,16 +4800,16 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             try:
                 if menu_attempt > 0:
                     print(f"   🔄 Tentative ouverture menu {menu_attempt + 1}/3...")
-                    time.sleep(1)
+                    hp.sleep(1)
                 
                 mise_en_douane_link = wait.until(
                     EC.element_to_be_clickable((By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]//a[contains(text(), 'MISE EN DOUANE')]"))
                 )
                 driver.execute_script("arguments[0].scrollIntoView(true);", mise_en_douane_link)
-                time.sleep(0.5)
+                hp.sleep(0.5)
                 mise_en_douane_link.click()
                 print("   ✓ Menu 'MISE EN DOUANE' ouvert")
-                time.sleep(2)
+                hp.sleep(2)
                 menu_opened = True
                 break
             except Exception as e:
@@ -4800,10 +4828,10 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                         EC.element_to_be_clickable((By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]//a[contains(text(), 'MISE EN DOUANE')]"))
                     )
                     driver.execute_script("arguments[0].scrollIntoView(true);", mise_en_douane_link)
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     mise_en_douane_link.click()
                     print("   ✓ Menu 'MISE EN DOUANE' ouvert après rafraîchissement")
-                    time.sleep(2)
+                    hp.sleep(2)
                     menu_opened = True
                 except Exception as e:
                     print(f"   ❌ Erreur ouverture menu même après rafraîchissement: {e}")
@@ -4819,14 +4847,14 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             try:
                 if submenu_attempt > 0:
                     print(f"   🔄 Tentative ouverture sous-menu {submenu_attempt + 1}/3...")
-                    time.sleep(1)
+                    hp.sleep(1)
                 
                 creer_declaration_link = wait.until(
                     EC.element_to_be_clickable((By.ID, "_151"))
                 )
                 creer_declaration_link.click()
                 print("   ✓ Sous-menu 'Créer une Déclaration' ouvert")
-                time.sleep(1.5)
+                hp.sleep(1.5)
                 submenu_opened = True
                 break
             except Exception as e:
@@ -4846,9 +4874,9 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                         EC.element_to_be_clickable((By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]//a[contains(text(), 'MISE EN DOUANE')]"))
                     )
                     driver.execute_script("arguments[0].scrollIntoView(true);", mise_en_douane_link)
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     mise_en_douane_link.click()
-                    time.sleep(2)
+                    hp.sleep(2)
                     
                     # Try opening submenu again
                     creer_declaration_link = wait.until(
@@ -4856,7 +4884,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                     )
                     creer_declaration_link.click()
                     print("   ✓ Sous-menu 'Créer une Déclaration' ouvert après rafraîchissement")
-                    time.sleep(1.5)
+                    hp.sleep(1.5)
                     submenu_opened = True
                 except Exception as e:
                     print(f"   ❌ Erreur ouverture sous-menu même après rafraîchissement: {e}")
@@ -4873,7 +4901,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             )
             etat_depotage_link.click()
             print("   ✓ Sous-menu 'Etat de Dépotage' ouvert")
-            time.sleep(1)
+            hp.sleep(1)
         except Exception as e:
             print(f"   ❌ Erreur ouverture 'Etat de Dépotage': {e}")
             return_to_home_after_error(driver)
@@ -4886,7 +4914,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             )
             voyage_aerien_link.click()
             print("   ✓ Lien 'Voyage Aérien' cliqué")
-            time.sleep(3)
+            hp.sleep(3)
         except Exception as e:
             print(f"   ❌ Erreur clic 'Voyage Aérien': {e}")
             return_to_home_after_error(driver)
@@ -4900,7 +4928,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             )
             driver.switch_to.frame(iframe)
             print("   ✓ Iframe chargé")
-            time.sleep(2)
+            hp.sleep(2)
         except Exception as e:
             print(f"   ❌ Erreur basculement iframe: {e}")
             return False
@@ -4918,7 +4946,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             bureau_input.clear()
             bureau_input.send_keys("301")
             print("      ✓ Bureau '301' saisi")
-            time.sleep(1)
+            hp.sleep(1)
         except Exception as e:
             print(f"      ❌ Erreur saisie bureau: {e}")
             return_to_home_after_error(driver)
@@ -4931,7 +4959,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             )
             bureau_suggestion.click()
             print("      ✓ Suggestion bureau sélectionnée")
-            time.sleep(1)
+            hp.sleep(1)
         except Exception as e:
             print(f"      ❌ Erreur sélection suggestion: {e}")
             return False
@@ -4943,7 +4971,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             )
             valider_bureau_btn.click()
             print("      ✓ Bureau validé")
-            time.sleep(4)  # Attendre le chargement du formulaire suivant
+            hp.sleep(4)  # Attendre le chargement du formulaire suivant
         except Exception as e:
             print(f"      ❌ Erreur validation bureau: {e}")
             return False
@@ -4957,12 +4985,12 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
         try:
             # Méthode directe: chercher tous les div.ui-radiobutton-box dans le tableau radioTypeDS
             # et prendre le 4ème (index 3 = DS MEAD Combinée)
-            time.sleep(1)
+            hp.sleep(1)
             ds_radios = driver.find_elements(By.CSS_SELECTOR, "table#mainTab\\:form1\\:radioTypeDS div.ui-radiobutton-box")
             if len(ds_radios) >= 4:
                 ds_radios[3].click()  # Le 4ème = DS MEAD Combinée
                 print("      ✓ 'DS MEAD Combinée' sélectionné")
-                time.sleep(0.5)
+                hp.sleep(0.5)
             else:
                 print(f"      ⚠️  Radios DS MEAD insuffisants (trouvé: {len(ds_radios)})")
                 # Méthode alternative: JavaScript
@@ -4974,7 +5002,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 radio.dispatchEvent(event);
                 """
                 driver.execute_script(js_code)
-                time.sleep(0.5)
+                hp.sleep(0.5)
                 print("      ✓ 'DS MEAD Combinée' sélectionné via JavaScript")
         except Exception as e:
             print(f"      ❌ Impossible de sélectionner DS MEAD: {e}")
@@ -4986,13 +5014,13 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
         if not type_and_verify_field(driver, wait, "mainTab:form1:anneeId", current_year, "Année"):
             return_to_home_after_error(driver)
             return False
-        time.sleep(0.2)
+        hp.sleep(0.2)
 
         # ED.2.3: Entrer le numéro de série (avec vérification de la saisie)
         if not type_and_verify_field(driver, wait, "mainTab:form1:serieId", shipper_data['serie'], "Série"):
             return_to_home_after_error(driver)
             return False
-        time.sleep(0.2)
+        hp.sleep(0.2)
 
         # ED.2.4: Entrer la clé (avec vérification de la saisie)
         if not type_and_verify_field(driver, wait, "mainTab:form1:cleId", shipper_data['cle'], "Clé"):
@@ -5044,7 +5072,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             reference_input.clear()
             reference_input.send_keys(lta_reference_format1)
             print(f"      ✓ Référence saisie (Format 1): {lta_reference_format1}")
-            time.sleep(0.5)
+            hp.sleep(0.5)
             
         except Exception as e:
             print(f"      ❌ Erreur saisie référence: {e}")
@@ -5060,7 +5088,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 lieu_input.clear()
                 lieu_input.send_keys(shipper_data['loading_location'])
                 print(f"      ✓ Lieu de chargement: {shipper_data['loading_location']}")
-                time.sleep(1)
+                hp.sleep(1)
                 
                 # Sélectionner la première suggestion
                 lieu_suggestion = wait.until(
@@ -5068,7 +5096,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 )
                 lieu_suggestion.click()
                 print("      ✓ Suggestion lieu sélectionnée")
-                time.sleep(0.5)
+                hp.sleep(0.5)
             except Exception as e:
                 print(f"      ⚠️  Erreur saisie lieu de chargement: {e}")
                 # Continuer même si le lieu échoue
@@ -5086,7 +5114,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             wait.until(
                 EC.invisibility_of_element_located((By.CSS_SELECTOR, "div.ui-blockui"))
             )
-            time.sleep(1)  # Petit délai supplémentaire pour stabilité
+            hp.sleep(1)  # Petit délai supplémentaire pour stabilité
         except:
             pass  # Si pas de blocker, continuer
         
@@ -5100,25 +5128,25 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 
                 # Scroll pour s'assurer que l'élément est visible
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", valider_ref_btn)
-                time.sleep(0.5)
+                hp.sleep(0.5)
                 
                 # Vérifier une dernière fois que le blocker est invisible
                 blockers = driver.find_elements(By.CSS_SELECTOR, "div.ui-blockui[style*='display: block']")
                 if blockers:
                     print(f"      ⏳ Blocker UI encore visible, attente... (tentative {attempt + 1}/{max_retries})")
-                    time.sleep(2)
+                    hp.sleep(2)
                     continue
                 
                 # Tenter le clic
                 valider_ref_btn.click()
                 print("      ✓ Bouton 'Valider' cliqué")
-                time.sleep(3)
+                hp.sleep(3)
                 break  # Succès, sortir de la boucle
                 
             except Exception as e:
                 if attempt < max_retries - 1:
                     print(f"      ⏳ Erreur clic (tentative {attempt + 1}/{max_retries}): {str(e)[:100]}")
-                    time.sleep(2)
+                    hp.sleep(2)
                 else:
                     print(f"      ❌ Erreur clic validation après {max_retries} tentatives: {e}")
                     return_to_home_after_error(driver)
@@ -5128,7 +5156,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
         error_detected = False
         try:
             # Attendre plus longtemps pour que les messages s'affichent
-            time.sleep(2)
+            hp.sleep(2)
             
             # Chercher message d'erreur (plusieurs tentatives)
             error_msg = driver.find_elements(By.CSS_SELECTOR, "div.ui-messages-error-detail")
@@ -5150,7 +5178,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                     try:
                         close_btn = driver.find_element(By.CSS_SELECTOR, "a.ui-messages-close")
                         close_btn.click()
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                         print("      ✓ Message d'erreur fermé")
                     except:
                         pass
@@ -5160,10 +5188,10 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                         EC.presence_of_element_located((By.ID, "mainTab:form1:referenceLotID"))
                     )
                     reference_input.clear()
-                    time.sleep(0.3)
+                    hp.sleep(0.3)
                     reference_input.send_keys(lta_reference_format2)
                     print(f"      ✓ Référence Format 2 saisie: {lta_reference_format2}")
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     
                     # Re-valider avec protection anti-interception
                     max_retries = 3
@@ -5173,26 +5201,26 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             wait.until(
                                 EC.invisibility_of_element_located((By.CSS_SELECTOR, "div.ui-blockui"))
                             )
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                             
                             valider_ref_btn = wait.until(
                                 EC.element_to_be_clickable((By.ID, "mainTab:form1:confirmerRef"))
                             )
                             driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", valider_ref_btn)
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                             valider_ref_btn.click()
                             print("      ✓ Bouton 'Valider' re-cliqué")
-                            time.sleep(3)
+                            hp.sleep(3)
                             break
                         except Exception as retry_e:
                             if attempt < max_retries - 1:
                                 print(f"      ⏳ Retry {attempt + 1}/{max_retries}...")
-                                time.sleep(2)
+                                hp.sleep(2)
                             else:
                                 raise retry_e
                     
                     # Vérifier résultat Format 2
-                    time.sleep(1)
+                    hp.sleep(1)
                     error_msg_retry2 = driver.find_elements(By.CSS_SELECTOR, "div.ui-messages-error-detail")
                     if not error_msg_retry2 or len(error_msg_retry2) == 0:
                         error_msg_retry2 = driver.find_elements(By.CSS_SELECTOR, "span.ui-messages-error-detail")
@@ -5206,7 +5234,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                         try:
                             close_btn = driver.find_element(By.CSS_SELECTOR, "a.ui-messages-close")
                             close_btn.click()
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                         except:
                             pass
                         
@@ -5215,10 +5243,10 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             EC.presence_of_element_located((By.ID, "mainTab:form1:referenceLotID"))
                         )
                         reference_input.clear()
-                        time.sleep(0.3)
+                        hp.sleep(0.3)
                         reference_input.send_keys(lta_reference_format3)
                         print(f"      ✓ Référence Format 3 saisie: {lta_reference_format3}")
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                         
                         # Re-valider avec protection anti-interception
                         max_retries = 3
@@ -5227,26 +5255,26 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                 wait.until(
                                     EC.invisibility_of_element_located((By.CSS_SELECTOR, "div.ui-blockui"))
                                 )
-                                time.sleep(0.5)
+                                hp.sleep(0.5)
                                 
                                 valider_ref_btn = wait.until(
                                     EC.element_to_be_clickable((By.ID, "mainTab:form1:confirmerRef"))
                                 )
                                 driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", valider_ref_btn)
-                                time.sleep(0.5)
+                                hp.sleep(0.5)
                                 valider_ref_btn.click()
                                 print("      ✓ Bouton 'Valider' re-cliqué")
-                                time.sleep(3)
+                                hp.sleep(3)
                                 break
                             except Exception as retry_e:
                                 if attempt < max_retries - 1:
                                     print(f"      ⏳ Retry {attempt + 1}/{max_retries}...")
-                                    time.sleep(2)
+                                    hp.sleep(2)
                                 else:
                                     raise retry_e
                         
                         # Vérifier résultat Format 3
-                        time.sleep(1)
+                        hp.sleep(1)
                         error_msg_retry3 = driver.find_elements(By.CSS_SELECTOR, "div.ui-messages-error-detail")
                         if not error_msg_retry3 or len(error_msg_retry3) == 0:
                             error_msg_retry3 = driver.find_elements(By.CSS_SELECTOR, "span.ui-messages-error-detail")
@@ -5260,7 +5288,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             try:
                                 close_btn = driver.find_element(By.CSS_SELECTOR, "a.ui-messages-close")
                                 close_btn.click()
-                                time.sleep(0.5)
+                                hp.sleep(0.5)
                             except:
                                 pass
 
@@ -5269,10 +5297,10 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                 EC.presence_of_element_located((By.ID, "mainTab:form1:referenceLotID"))
                             )
                             reference_input.clear()
-                            time.sleep(0.3)
+                            hp.sleep(0.3)
                             reference_input.send_keys(lta_reference_format4)
                             print(f"      ✓ Référence Format 4 saisie: {lta_reference_format4}")
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
 
                             # Re-valider avec protection anti-interception
                             max_retries = 3
@@ -5281,26 +5309,26 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                     wait.until(
                                         EC.invisibility_of_element_located((By.CSS_SELECTOR, "div.ui-blockui"))
                                     )
-                                    time.sleep(0.5)
+                                    hp.sleep(0.5)
 
                                     valider_ref_btn = wait.until(
                                         EC.element_to_be_clickable((By.ID, "mainTab:form1:confirmerRef"))
                                     )
                                     driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", valider_ref_btn)
-                                    time.sleep(0.5)
+                                    hp.sleep(0.5)
                                     valider_ref_btn.click()
                                     print("      ✓ Bouton 'Valider' re-cliqué")
-                                    time.sleep(3)
+                                    hp.sleep(3)
                                     break
                                 except Exception as retry_e:
                                     if attempt < max_retries - 1:
                                         print(f"      ⏳ Retry {attempt + 1}/{max_retries}...")
-                                        time.sleep(2)
+                                        hp.sleep(2)
                                     else:
                                         raise retry_e
 
                             # Vérifier résultat Format 4
-                            time.sleep(1)
+                            hp.sleep(1)
                             error_msg_retry4 = driver.find_elements(By.CSS_SELECTOR, "div.ui-messages-error-detail")
                             if not error_msg_retry4 or len(error_msg_retry4) == 0:
                                 error_msg_retry4 = driver.find_elements(By.CSS_SELECTOR, "span.ui-messages-error-detail")
@@ -5359,7 +5387,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                 try:
                                     close_btn = driver.find_element(By.CSS_SELECTOR, "a.ui-messages-close")
                                     close_btn.click()
-                                    time.sleep(0.5)
+                                    hp.sleep(0.5)
                                 except:
                                     pass
 
@@ -5378,13 +5406,13 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                     except:
                                         driver.execute_script("arguments[0].click();", accueil_btn)
                                     print("         ✓ Bouton 'Accueil' cliqué")
-                                    time.sleep(3)
+                                    hp.sleep(3)
                                 except Exception as nav_err:
                                     print(f"         ⚠️  Erreur navigation: {nav_err}")
                                     # Fallback: navigation directe
                                     try:
                                         driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
-                                        time.sleep(3)
+                                        hp.sleep(3)
                                         print("         ✓ Navigation directe vers accueil")
                                     except:
                                         pass
@@ -5452,13 +5480,13 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                         except:
                             driver.execute_script("arguments[0].click();", accueil_btn)
                         print("         ✓ Bouton 'Accueil' cliqué")
-                        time.sleep(3)
+                        hp.sleep(3)
                     except Exception as nav_err:
                         print(f"         ⚠️  Erreur navigation: {nav_err}")
                         # Fallback: navigation directe
                         try:
                             driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
-                            time.sleep(3)
+                            hp.sleep(3)
                             print("         ✓ Navigation directe vers accueil")
                         except:
                             pass
@@ -5555,7 +5583,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             for btn in close_btns:
                 try:
                     btn.click()
-                    time.sleep(0.3)
+                    hp.sleep(0.3)
                 except:
                     pass
             
@@ -5565,7 +5593,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 try:
                     close_btn = msg.find_element(By.CSS_SELECTOR, "a.ui-messages-close")
                     close_btn.click()
-                    time.sleep(0.3)
+                    hp.sleep(0.3)
                 except:
                     # Si pas de bouton close, essayer de cliquer directement sur le message pour le masquer
                     try:
@@ -5574,7 +5602,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                         pass
             
             # Attendre que les messages disparaissent
-            time.sleep(0.5)
+            hp.sleep(0.5)
             
             # Vérifier qu'il n'y a plus de messages visibles qui bloquent
             try:
@@ -5592,7 +5620,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
         
         # ED.4.2: Attendre que le blocker UI disparaisse
         wait_for_ui_blocker_disappear(driver, timeout=10)
-        time.sleep(0.5)
+        hp.sleep(0.5)
         
         # ED.4.3: Cliquer sur l'onglet Quantités avec retry et JavaScript fallback
         max_retries = 3
@@ -5602,7 +5630,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             try:
                 if attempt > 0:
                     print(f"      🔄 Tentative {attempt + 1}/{max_retries}...")
-                    time.sleep(1)
+                    hp.sleep(1)
                     wait_for_ui_blocker_disappear(driver, timeout=5)
                 else:
                     print(f"      🔄 Tentative {attempt + 1}/{max_retries} (méthode Selenium)...")
@@ -5616,7 +5644,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 # Scroller pour s'assurer que l'élément est visible
                 print("      📜 Scroll vers l'élément...")
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", quantites_tab)
-                time.sleep(0.3)
+                hp.sleep(0.3)
                 
                 # Attendre que le blocker disparaisse avant de cliquer
                 print("      ⏳ Attente du blocker UI...")
@@ -5634,7 +5662,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                     driver.execute_script("arguments[0].click();", quantites_tab)
                     print("      ✅ SUCCÈS: Onglet Quantités ouvert (méthode JavaScript fallback)")
                 
-                time.sleep(2)
+                hp.sleep(2)
                 
                 # Attendre que le blocker disparaisse après le clic
                 print("      ⏳ Attente du blocker UI après clic...")
@@ -5664,13 +5692,13 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 if attempt < max_retries - 1:
                     print(f"      ❌ Tentative {attempt + 1}/{max_retries} échouée: {e}")
                     print(f"      🔄 Retry avec JavaScript direct...")
-                    time.sleep(1)
+                    hp.sleep(1)
                     # Retry avec JavaScript
                     try:
                         quantites_tab = driver.find_element(By.CSS_SELECTOR, "a[href='#mainTab:tab3']")
                         driver.execute_script("arguments[0].click();", quantites_tab)
                         print("      ✅ SUCCÈS: Onglet Quantités ouvert (méthode JavaScript retry)")
-                        time.sleep(2)
+                        hp.sleep(2)
                         wait_for_ui_blocker_disappear(driver, timeout=5)
                         quantites_navigation_success = True
                         break
@@ -5690,7 +5718,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             }
                         """)
                         print("      ✅ JavaScript querySelector exécuté")
-                        time.sleep(2)
+                        hp.sleep(2)
                         wait_for_ui_blocker_disappear(driver, timeout=5)
                         # Vérifier si ça a marché
                         quantites_panel = driver.find_element(By.ID, "mainTab:tab3")
@@ -5905,11 +5933,11 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             try:
                 if poids_attempt > 0:
                     print(f"      🔄 Tentative saisie poids brut {poids_attempt + 1}/5...")
-                    time.sleep(1)
+                    hp.sleep(1)
                 
                 # Attendre que le blocker UI disparaisse
                 wait_for_ui_blocker_disappear(driver, timeout=10)
-                time.sleep(0.5)
+                hp.sleep(0.5)
                 
                 # Localiser et vérifier l'élément
                 poids_brut_input = wait.until(
@@ -5924,14 +5952,14 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 
                 # Scroll vers l'élément
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", poids_brut_input)
-                time.sleep(0.3)
+                hp.sleep(0.3)
                 
                 # Attendre que le blocker disparaisse avant saisie
                 wait_for_ui_blocker_disappear(driver, timeout=5)
                 
                 # Saisir la valeur
                 poids_brut_input.clear()
-                time.sleep(0.2)
+                hp.sleep(0.2)
                 poids_brut_input.send_keys(str(total_p_brut))
                 
                 # Vérifier que la valeur a été saisie
@@ -5939,7 +5967,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 if entered_value and str(total_p_brut) in entered_value:
                     print(f"      ✓ Poids brut total saisi: {total_p_brut}")
                     poids_brut_success = True
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     break
                 else:
                     if poids_attempt < 4:
@@ -5953,7 +5981,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                         print(f"      ⚠️  Élément non interactable, attente blocker UI...")
                         try:
                             wait_for_ui_blocker_disappear(driver, timeout=10)
-                            time.sleep(1)
+                            hp.sleep(1)
                         except:
                             pass
                     else:
@@ -5977,11 +6005,11 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             try:
                 if cont_attempt > 0:
                     print(f"      🔄 Tentative saisie contenants {cont_attempt + 1}/5...")
-                    time.sleep(1)
+                    hp.sleep(1)
                 
                 # Attendre que le blocker UI disparaisse
                 wait_for_ui_blocker_disappear(driver, timeout=10)
-                time.sleep(0.5)
+                hp.sleep(0.5)
                 
                 # Localiser et vérifier l'élément
                 nombre_contenants_input = wait.until(
@@ -5996,14 +6024,14 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 
                 # Scroll vers l'élément
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", nombre_contenants_input)
-                time.sleep(0.3)
+                hp.sleep(0.3)
                 
                 # Attendre que le blocker disparaisse avant saisie
                 wait_for_ui_blocker_disappear(driver, timeout=5)
                 
                 # Saisir la valeur
                 nombre_contenants_input.clear()
-                time.sleep(0.2)
+                hp.sleep(0.2)
                 nombre_contenants_input.send_keys(str(total_p))
                 
                 # Vérifier que la valeur a été saisie
@@ -6011,7 +6039,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 if entered_value and str(total_p) in entered_value:
                     print(f"      ✓ Nombre de contenants saisi: {total_p}")
                     contenants_success = True
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     break
                 else:
                     if cont_attempt < 4:
@@ -6025,7 +6053,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                         print(f"      ⚠️  Élément non interactable, attente blocker UI...")
                         try:
                             wait_for_ui_blocker_disappear(driver, timeout=10)
-                            time.sleep(1)
+                            hp.sleep(1)
                         except:
                             pass
                     else:
@@ -6049,11 +6077,11 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             try:
                 if lta_attempt > 0:
                     print(f"      🔄 Tentative navigation LTA {lta_attempt + 1}/3...")
-                    time.sleep(1)
+                    hp.sleep(1)
                 
                 # Attendre que le blocker UI disparaisse
                 wait_for_ui_blocker_disappear(driver, timeout=10)
-                time.sleep(0.5)
+                hp.sleep(0.5)
                 
                 # Clic sur l'onglet LTA
                 lta_tab = wait.until(
@@ -6062,7 +6090,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 
                 # Scroll vers l'élément
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", lta_tab)
-                time.sleep(0.3)
+                hp.sleep(0.3)
                 
                 # Attendre blocker avant clic
                 wait_for_ui_blocker_disappear(driver, timeout=5)
@@ -6077,7 +6105,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                     print("      ✓ Onglet LTA ouvert (JavaScript)")
                 
                 lta_navigation_success = True
-                time.sleep(2)
+                hp.sleep(2)
                 break
                 
             except Exception as e:
@@ -6196,7 +6224,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             while not lot_creation_successful and retry_attempt < MAX_LOT_RETRIES:
                 if retry_attempt > 0:
                     print(f"\n   🔄 RETRY lot {dum_index} - Tentative {retry_attempt + 1}/{MAX_LOT_RETRIES}...")
-                    time.sleep(2)  # Pause before retry
+                    hp.backoff_pause(retry_attempt, f"lot {dum_index}")
                 # Référence du lot de CETTE tentative (None tant qu'elle n'est pas calculée):
                 # utilisée par recover_ed_lot_form pour ne supprimer que ce lot-ci, jamais le précédent.
                 lot_reference = None
@@ -6213,7 +6241,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             )
                             nouveau_lot_btn.click()
                             print(f"      ✓ Bouton 'Nouveau' lot cliqué")
-                            time.sleep(2)
+                            hp.sleep(2)
                         except Exception as e:
                             print(f"      ❌ Erreur clic 'Nouveau' lot: {e}")
                             try:
@@ -6243,7 +6271,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             
                             # Attendre que le blocker UI disparaisse après le clic "Nouveau"
                             wait_for_ui_blocker_disappear(driver, timeout=10)
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                             
                             # Retry avec plusieurs tentatives pour saisir la référence
                             reference_entered = False
@@ -6253,7 +6281,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                 try:
                                     if ref_attempt > 0:
                                         print(f"         🔄 Tentative saisie référence {ref_attempt + 1}/{max_ref_attempts}...")
-                                        time.sleep(1)
+                                        hp.sleep(1)
                                         wait_for_ui_blocker_disappear(driver, timeout=5)
                                     
                                     # Attendre que le champ soit présent ET interactable
@@ -6269,7 +6297,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                     
                                     # Scroll vers l'élément pour s'assurer qu'il est visible
                                     driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", ref_lot_input)
-                                    time.sleep(0.3)
+                                    hp.sleep(0.3)
                                     
                                     # Attendre que le blocker disparaisse avant de saisir
                                     wait_for_ui_blocker_disappear(driver, timeout=3)
@@ -6277,7 +6305,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                     # Essayer de saisir avec Selenium
                                     try:
                                         ref_lot_input.clear()
-                                        time.sleep(0.2)
+                                        hp.sleep(0.2)
                                         ref_lot_input.send_keys(lot_reference)
                                         
                                         # Vérifier que la valeur a été saisie correctement
@@ -6320,7 +6348,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                 except Exception as e:
                                     if ref_attempt < max_ref_attempts - 1:
                                         print(f"         ⚠️  Tentative {ref_attempt + 1} échouée: {e}")
-                                        time.sleep(1)
+                                        hp.sleep(1)
                                     else:
                                         print(f"      ❌ Erreur saisie référence lot après {max_ref_attempts} tentatives: {e}")
                                         raise
@@ -6328,7 +6356,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             if not reference_entered:
                                 raise Exception(f"Impossible de saisir la référence après {max_ref_attempts} tentatives")
                             
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                         except Exception as e:
                             print(f"      ❌ Erreur saisie référence lot: {e}")
                             try:
@@ -6345,7 +6373,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             ligne_input.clear()
                             ligne_input.send_keys("1")
                             print(f"      ✓ Ligne dépotée: 1")
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                         except Exception as e:
                             print(f"      ❌ Erreur saisie ligne dépotée: {e}")
                             try:
@@ -6364,7 +6392,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             radio_box = driver.find_element(By.XPATH, "//input[@id='mainTab:detailLot:entete_section_form:radioChoixDestinataire:1']/parent::div/following-sibling::div[@class='ui-radiobutton-box ui-widget ui-corner-all ui-state-default']")
                             radio_box.click()
                             print(f"      ✓ Option ICE sélectionnée")
-                            time.sleep(2)  # Attendre que la page se stabilise après le clic
+                            hp.sleep(2)  # Attendre que la page se stabilise après le clic
                         except Exception as e:
                             print(f"      ⚠️  Erreur sélection radio ICE (méthode 1): {e}")
                             # Méthode alternative: JavaScript
@@ -6379,7 +6407,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                 }
                                 """
                                 driver.execute_script(js_code)
-                                time.sleep(2)  # Attendre que la page se stabilise
+                                hp.sleep(2)  # Attendre que la page se stabilise
                                 print(f"      ✓ Option ICE sélectionnée via JavaScript")
                             except Exception as e2:
                                 print(f"      ❌ Erreur sélection radio ICE: {e2}")
@@ -6415,11 +6443,11 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             print(f"      ⏳ Déclenchement de la validation ICE...")
                             from selenium.webdriver.common.keys import Keys
                             ice_input.send_keys(Keys.TAB)  # Simuler Tab pour sortir du champ
-                            time.sleep(1)
+                            hp.sleep(1)
                             
                             # Attendre que le système charge les informations ICE
                             print(f"      ⏳ Attente du chargement des informations ICE...")
-                            time.sleep(3)  # Le système charge les infos après saisie ICE
+                            hp.sleep(3)  # Le système charge les infos après saisie ICE
                             
                             # Attendre que le blocker UI disparaisse si présent
                             try:
@@ -6451,7 +6479,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             
                             # Attendre que la validation soit traitée et que la page soit prête
                             print(f"      ⏳ Attente du traitement de la validation...")
-                            time.sleep(4)  # Augmenté à 4 secondes
+                            hp.sleep(4)  # Augmenté à 4 secondes
                             
                             # Attendre que le blocker UI disparaisse si présent
                             try:
@@ -6480,7 +6508,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             )
                             nouveau_ligne_btn.click()
                             print(f"      ✓ Bouton 'Nouveau' ligne cliqué")
-                            time.sleep(2)
+                            hp.sleep(2)
                         except Exception as e:
                             print(f"      ❌ Erreur clic 'Nouveau' ligne: {e}")
                             print(f"      🔍 Tentative de recherche alternative...")
@@ -6491,7 +6519,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                 )
                                 driver.execute_script("arguments[0].click();", nouveau_ligne_btn_alt)
                                 print(f"      ✓ Bouton 'Nouveau' ligne cliqué (méthode alternative)")
-                                time.sleep(2)
+                                hp.sleep(2)
                             except Exception as e2:
                                 print(f"      ❌ Erreur clic 'Nouveau' ligne (alternative): {e2}")
                                 try:
@@ -6523,7 +6551,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             type_contenant_input.clear()
                             type_contenant_input.send_keys("colis")
                             print(f"      ✓ Type contenant: colis (recherche...)")
-                            time.sleep(2)
+                            hp.sleep(2)
                             
                             # Sélectionner la première suggestion "COLIS(216)"
                             colis_suggestion = wait.until(
@@ -6531,7 +6559,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             )
                             colis_suggestion.click()
                             print(f"      ✓ COLIS(216) sélectionné")
-                            time.sleep(1)
+                            hp.sleep(1)
                         except Exception as e:
                             print(f"      ❌ Erreur sélection type contenant: {e}")
                             try:
@@ -6551,15 +6579,15 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                 
                                 # Clear multiple times to ensure field is empty
                                 nbr_contenants_input.clear()
-                                time.sleep(0.2)
+                                hp.sleep(0.2)
                                 nbr_contenants_input.send_keys(Keys.CONTROL + "a")
                                 nbr_contenants_input.send_keys(Keys.DELETE)
-                                time.sleep(0.2)
+                                hp.sleep(0.2)
                                 
                                 # Send the value
                                 nbr_contenants_value = str(int(dum_data['p']))  # Ensure integer
                                 nbr_contenants_input.send_keys(nbr_contenants_value)
-                                time.sleep(0.5)
+                                hp.sleep(0.5)
                                 
                                 # Re-find element before verification to avoid stale element
                                 nbr_contenants_input_verify = driver.find_element(By.XPATH, "//input[contains(@name, 'nbrContenants')]")
@@ -6572,14 +6600,14 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                 else:
                                     print(f"      ⚠️  Tentative {attempt + 1}/3: Valeur entrée incorrecte ({entered_value} au lieu de {dum_data['p']})")
                                     if attempt < 2:
-                                        time.sleep(0.5)
+                                        hp.sleep(0.5)
                                         continue
                             except Exception as e:
                                 if attempt < 2:
                                     print(f"      ⚠️  Tentative {attempt + 1}/3 échouée: {e}")
                                     if "stale element" in str(e).lower():
                                         print(f"      ℹ️  Stale element - retry saisie nombre contenants")
-                                    time.sleep(0.5)
+                                    hp.sleep(0.5)
                                 else:
                                     print(f"      ❌ Erreur saisie nombre contenants après 3 tentatives: {e}")
                                     driver.switch_to.default_content()
@@ -6603,19 +6631,19 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                 
                                 # Wait for element to be interactable
                                 wait_for_ui_blocker_disappear(driver, timeout=3)
-                                time.sleep(0.2)
+                                hp.sleep(0.2)
                                 
                                 # Clear multiple times to ensure field is empty
                                 poids_brut_input.clear()
-                                time.sleep(0.2)
+                                hp.sleep(0.2)
                                 poids_brut_input.send_keys(Keys.CONTROL + "a")
                                 poids_brut_input.send_keys(Keys.DELETE)
-                                time.sleep(0.2)
+                                hp.sleep(0.2)
                                 
                                 # Send the value (keep decimals)
                                 poids_brut_value = str(float(dum_data['p_brut']))  # Ensure float
                                 poids_brut_input.send_keys(poids_brut_value)
-                                time.sleep(0.5)
+                                hp.sleep(0.5)
                                 
                                 # Re-find element before verification to avoid stale element
                                 poids_brut_input_verify = driver.find_element(By.XPATH, "//input[contains(@name, 'poidBru_input')]")
@@ -6632,17 +6660,17 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                         else:
                                             print(f"      ⚠️  Tentative {attempt + 1}/3: Valeur entrée incorrecte ({entered_value} au lieu de {dum_data['p_brut']})")
                                             if attempt < 2:
-                                                time.sleep(0.5)
+                                                hp.sleep(0.5)
                                                 continue
                                     except ValueError:
                                         print(f"      ⚠️  Tentative {attempt + 1}/3: Valeur non numérique ({entered_value})")
                                         if attempt < 2:
-                                            time.sleep(0.5)
+                                            hp.sleep(0.5)
                                             continue
                                 else:
                                     print(f"      ⚠️  Tentative {attempt + 1}/3: Champ vide après saisie")
                                     if attempt < 2:
-                                        time.sleep(0.5)
+                                        hp.sleep(0.5)
                                         continue
                             except Exception as e:
                                 if attempt < 2:
@@ -6650,7 +6678,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                     # Check if stale element - don't fail immediately
                                     if "stale element" in str(e).lower():
                                         print(f"      ℹ️  Stale element détecté - retry saisie poids brut")
-                                    time.sleep(0.5)
+                                    hp.sleep(0.5)
                                 else:
                                     print(f"      ❌ Erreur saisie poids brut après 3 tentatives: {e}")
                                     # Don't go to accueil, let outer retry handle it
@@ -6669,7 +6697,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             marque_textarea.clear()
                             marque_textarea.send_keys(lta_reference_clean)
                             print(f"      ✓ Marque: {lta_reference_clean}")
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                         except Exception as e:
                             print(f"      ❌ Erreur saisie marque: {e}")
                             raise Exception("Field entry error")
@@ -6682,7 +6710,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             nature_textarea.clear()
                             nature_textarea.send_keys("courrier e-commerce")
                             print(f"      ✓ Nature marchandise: courrier e-commerce")
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                         except Exception as e:
                             print(f"      ❌ Erreur saisie nature marchandise: {e}")
                             raise Exception("Field entry error")
@@ -6693,20 +6721,20 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             try:
                                 if ngp_attempt > 0:
                                     print(f"      🔄 Tentative NGP {ngp_attempt + 1}/3...")
-                                    time.sleep(0.5)
+                                    hp.sleep(0.5)
                                 
                                 # Re-find element on each attempt to avoid stale element
                                 ngp_input = wait.until(
                                     EC.presence_of_element_located((By.XPATH, "//input[contains(@name, ':ngp') and @type='text']"))
                                 )
                                 ngp_input.clear()
-                                time.sleep(0.2)
+                                hp.sleep(0.2)
                                 ngp_input.send_keys("9999")
                                 
                                 if ngp_attempt == 0:
                                     print(f"      ✓ Code NGP: 9999")
                                 ngp_entered = True
-                                time.sleep(0.5)
+                                hp.sleep(0.5)
                                 break
                             except Exception as e:
                                 if ngp_attempt < 2:
@@ -6727,11 +6755,11 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             try:
                                 if add_attempt > 0:
                                     print(f"      🔄 Tentative ajout NGP {add_attempt + 1}/3...")
-                                    time.sleep(0.5)
+                                    hp.sleep(0.5)
                                 
                                 # Attendre que le blocker UI disparaisse AVANT de cliquer
                                 wait_for_ui_blocker_disappear(driver, timeout=10)
-                                time.sleep(0.3)
+                                hp.sleep(0.3)
                                 
                                 # Re-find button on each attempt to avoid stale element
                                 add_ngp_btn = wait.until(
@@ -6740,7 +6768,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                 
                                 # Scroll into view pour s'assurer visibilité
                                 driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", add_ngp_btn)
-                                time.sleep(0.2)
+                                hp.sleep(0.2)
                                 
                                 # Double-check blocker avant clic
                                 wait_for_ui_blocker_disappear(driver, timeout=5)
@@ -6750,7 +6778,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                 if add_attempt == 0:
                                     print(f"      ✓ Code NGP ajouté")
                                 ngp_added = True
-                                time.sleep(1)
+                                hp.sleep(1)
                                 break
                             except Exception as e:
                                 error_str = str(e).lower()
@@ -6760,7 +6788,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                         print(f"      🔄 Attente disparition blocker...")
                                         try:
                                             wait_for_ui_blocker_disappear(driver, timeout=10)
-                                            time.sleep(1)
+                                            hp.sleep(1)
                                         except:
                                             pass
                                     elif "stale element" in error_str:
@@ -6793,12 +6821,12 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                         print(f"      ⚠️  Tentative {verify_attempt + 1}/3: Nombre de contenants = 0, re-remplissage...")
                                         # Refill the field
                                         nbr_contenants_final.clear()
-                                        time.sleep(0.2)
+                                        hp.sleep(0.2)
                                         nbr_contenants_final.send_keys(Keys.CONTROL + "a")
                                         nbr_contenants_final.send_keys(Keys.DELETE)
-                                        time.sleep(0.2)
+                                        hp.sleep(0.2)
                                         nbr_contenants_final.send_keys(str(int(dum_data['p'])))
-                                        time.sleep(0.5)
+                                        hp.sleep(0.5)
                                         continue
                                     else:
                                         print(f"      ❌ ERREUR CRITIQUE: Nombre de contenants = 0 après 3 tentatives!")
@@ -6817,12 +6845,12 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                         print(f"      ⚠️  Tentative {verify_attempt + 1}/3: Poids brut = 0, re-remplissage...")
                                         # Refill the field
                                         poids_brut_final.clear()
-                                        time.sleep(0.2)
+                                        hp.sleep(0.2)
                                         poids_brut_final.send_keys(Keys.CONTROL + "a")
                                         poids_brut_final.send_keys(Keys.DELETE)
-                                        time.sleep(0.2)
+                                        hp.sleep(0.2)
                                         poids_brut_final.send_keys(str(float(dum_data['p_brut'])))
-                                        time.sleep(0.5)
+                                        hp.sleep(0.5)
                                         continue
                                     else:
                                         print(f"      ❌ ERREUR CRITIQUE: Poids brut = 0 après 3 tentatives!")
@@ -6836,7 +6864,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             except Exception as e:
                                 if verify_attempt < 2:
                                     print(f"      ⚠️  Tentative {verify_attempt + 1}/3 échouée: {e}")
-                                    time.sleep(0.5)
+                                    hp.sleep(0.5)
                                 else:
                                     print(f"      ❌ Erreur vérification finale après 3 tentatives: {e}")
                                     raise
@@ -6845,7 +6873,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             print(f"      ❌ Impossible de valider les champs après 3 tentatives")
                             raise Exception("Field validation error")
                         
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                         
                         # ==================================================================
                         # ÉTAPE ED.11.3: Valider la ligne marchandise
@@ -6857,11 +6885,11 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             try:
                                 if val_attempt > 0:
                                     print(f"         🔄 Tentative validation {val_attempt + 1}/3...")
-                                    time.sleep(1)
+                                    hp.sleep(1)
                                 
                                 # Attendre que le blocker UI disparaisse
                                 wait_for_ui_blocker_disappear(driver, timeout=10)
-                                time.sleep(0.5)
+                                hp.sleep(0.5)
                                 
                                 # Re-chercher le bouton à chaque tentative (évite stale element)
                                 valider_ligne_btn = wait.until(
@@ -6870,7 +6898,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                 
                                 # Scroll into view
                                 driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", valider_ligne_btn)
-                                time.sleep(0.3)
+                                hp.sleep(0.3)
                                 
                                 # Attendre que le blocker disparaisse avant de cliquer
                                 wait_for_ui_blocker_disappear(driver, timeout=5)
@@ -6913,7 +6941,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                         
                         # Attendre que le blocker disparaisse après validation
                         wait_for_ui_blocker_disappear(driver, timeout=10)
-                        time.sleep(2)
+                        hp.sleep(2)
 
                         # Relire la ligne enregistrée: BADR l'a parfois gardée vide (0 contenant,
                         # 0 kg, sans NGP) alors que le formulaire était rempli → correction sur place.
@@ -6945,7 +6973,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             # Wait for blocker to disappear and retry lot creation from scratch
                             try:
                                 wait_for_ui_blocker_disappear(driver, timeout=10)
-                                time.sleep(2)
+                                hp.sleep(2)
                             except:
                                 pass
                             # Le lot sera recréé automatiquement (clic "Nouveau" dans le while loop)
@@ -6957,7 +6985,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             # Wait for stability
                             try:
                                 wait_for_ui_blocker_disappear(driver, timeout=5)
-                                time.sleep(1)
+                                hp.sleep(1)
                             except:
                                 pass
                             # Le lot sera recréé automatiquement (clic "Nouveau" dans le while loop)
@@ -6968,7 +6996,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - Le lot sera recréé...")
                             try:
                                 wait_for_ui_blocker_disappear(driver, timeout=5)
-                                time.sleep(1)
+                                hp.sleep(1)
                             except:
                                 pass
                             # Le lot sera recréé automatiquement (clic "Nouveau" dans le while loop)
@@ -7024,7 +7052,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 print("      ✓ Bouton 'SAUVEGARDER' cliqué (via ID)")
             ED_SAVE_CLICKED['value'] = True  # un ED est désormais enregistré dans BADR
 
-            time.sleep(3)  # Attendre la sauvegarde
+            hp.sleep(3)  # Attendre la sauvegarde
             print("      ✓ Etat de Dépotage sauvegardé")
             
         except Exception as e:
@@ -7037,7 +7065,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
         # Cette référence sera utilisée en cas d'échec de validation
         sauvegarde_reference = None
         try:
-            time.sleep(2)  # Attendre que la référence s'affiche
+            hp.sleep(2)  # Attendre que la référence s'affiche
             
             # Chercher la table de référence
             reference_table = driver.find_element(By.CSS_SELECTOR, "table.reference")
@@ -7087,7 +7115,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                 valider_link.click()
                 print("      ✓ Bouton 'VALIDER' cliqué (via ID)")
             
-            time.sleep(4)  # Attendre la validation
+            hp.sleep(4)  # Attendre la validation
             
         except Exception as e:
             print(f"      ❌ Erreur validation: {e}")
@@ -7102,7 +7130,7 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
         
         # ED.15.1: Chercher messages d'erreur
         try:
-            time.sleep(2)  # Attendre que les messages s'affichent
+            hp.sleep(2)  # Attendre que les messages s'affichent
             
             error_detected = False
             error_message = ""
@@ -7449,16 +7477,16 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             try:
                 if menu_attempt > 0:
                     print(f"   🔄 Tentative ouverture menu {menu_attempt + 1}/3...")
-                    time.sleep(1)
+                    hp.sleep(1)
                 
                 mise_en_douane_link = wait.until(
                     EC.element_to_be_clickable((By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]//a[contains(text(), 'MISE EN DOUANE')]"))
                 )
                 driver.execute_script("arguments[0].scrollIntoView(true);", mise_en_douane_link)
-                time.sleep(0.5)
+                hp.sleep(0.5)
                 mise_en_douane_link.click()
                 print("   ✓ Menu 'MISE EN DOUANE' ouvert")
-                time.sleep(2)
+                hp.sleep(2)
                 menu_opened = True
                 break
             except Exception as e:
@@ -7477,10 +7505,10 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         EC.element_to_be_clickable((By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]//a[contains(text(), 'MISE EN DOUANE')]"))
                     )
                     driver.execute_script("arguments[0].scrollIntoView(true);", mise_en_douane_link)
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     mise_en_douane_link.click()
                     print("   ✓ Menu 'MISE EN DOUANE' ouvert après rafraîchissement")
-                    time.sleep(2)
+                    hp.sleep(2)
                     menu_opened = True
                 except Exception as e:
                     print(f"   ❌ Erreur ouverture menu même après rafraîchissement: {e}")
@@ -7496,14 +7524,14 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             try:
                 if submenu_attempt > 0:
                     print(f"   🔄 Tentative ouverture sous-menu {submenu_attempt + 1}/3...")
-                    time.sleep(1)
+                    hp.sleep(1)
                 
                 creer_declaration_link = wait.until(
                     EC.element_to_be_clickable((By.ID, "_151"))
                 )
                 creer_declaration_link.click()
                 print("   ✓ Sous-menu 'Créer une Déclaration' ouvert")
-                time.sleep(1.5)
+                hp.sleep(1.5)
                 submenu_opened = True
                 break
             except Exception as e:
@@ -7523,9 +7551,9 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         EC.element_to_be_clickable((By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]//a[contains(text(), 'MISE EN DOUANE')]"))
                     )
                     driver.execute_script("arguments[0].scrollIntoView(true);", mise_en_douane_link)
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     mise_en_douane_link.click()
-                    time.sleep(2)
+                    hp.sleep(2)
                     
                     # Try opening submenu again
                     creer_declaration_link = wait.until(
@@ -7533,7 +7561,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                     )
                     creer_declaration_link.click()
                     print("   ✓ Sous-menu 'Créer une Déclaration' ouvert après rafraîchissement")
-                    time.sleep(1.5)
+                    hp.sleep(1.5)
                     submenu_opened = True
                 except Exception as e:
                     print(f"   ❌ Erreur ouverture sous-menu même après rafraîchissement: {e}")
@@ -7549,7 +7577,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             )
             etat_depotage_link.click()
             print("   ✓ Sous-menu 'Etat de Dépotage' ouvert")
-            time.sleep(1)
+            hp.sleep(1)
         except Exception as e:
             print(f"   ❌ Erreur ouverture 'Etat de Dépotage': {e}")
             return_to_home_after_error(driver)
@@ -7561,7 +7589,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             )
             voyage_aerien_link.click()
             print("   ✓ Lien 'Voyage Aérien' cliqué")
-            time.sleep(3)
+            hp.sleep(3)
         except Exception as e:
             print(f"   ❌ Erreur clic 'Voyage Aérien': {e}")
             return_to_home_after_error(driver)
@@ -7572,7 +7600,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             iframe = wait.until(EC.presence_of_element_located((By.TAG_NAME, "iframe")))
             driver.switch_to.frame(iframe)
             print("   ✓ Iframe chargé")
-            time.sleep(2)
+            hp.sleep(2)
         except Exception as e:
             print(f"   ❌ Erreur chargement iframe: {e}")
             return False
@@ -7590,7 +7618,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             bureau_input.clear()
             bureau_input.send_keys("301")
             print("      ✓ Bureau '301' saisi")
-            time.sleep(1)
+            hp.sleep(1)
         except Exception as e:
             print(f"      ❌ Erreur saisie bureau: {e}")
             return_to_home_after_error(driver)
@@ -7603,7 +7631,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             )
             bureau_suggestion.click()
             print("      ✓ Suggestion bureau sélectionnée")
-            time.sleep(1)
+            hp.sleep(1)
         except Exception as e:
             print(f"      ❌ Erreur sélection suggestion: {e}")
             return False
@@ -7615,7 +7643,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             )
             valider_bureau_btn.click()
             print("      ✓ Bureau validé")
-            time.sleep(4)  # Attendre le chargement du formulaire suivant
+            hp.sleep(4)  # Attendre le chargement du formulaire suivant
         except Exception as e:
             print(f"      ❌ Erreur validation bureau: {e}")
             return False
@@ -7627,12 +7655,12 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
         
         # ED.2.1: Sélectionner "DS MEAD" (radio button index 2, value "03")
         try:
-            time.sleep(1)
+            hp.sleep(1)
             ds_radios = driver.find_elements(By.CSS_SELECTOR, "table#mainTab\\:form1\\:radioTypeDS div.ui-radiobutton-box")
             if len(ds_radios) >= 3:
                 ds_radios[2].click()  # Le 3ème = DS MEAD
                 print("      ✓ 'DS MEAD' sélectionné")
-                time.sleep(0.5)
+                hp.sleep(0.5)
             else:
                 print(f"      ⚠️  Radios DS MEAD insuffisants (trouvé: {len(ds_radios)})")
                 print("      🔄 Tentative avec JavaScript...")
@@ -7643,7 +7671,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                 radio.dispatchEvent(event);
                 """
                 driver.execute_script(js_code)
-                time.sleep(0.5)
+                hp.sleep(0.5)
                 print("      ✓ 'DS MEAD' sélectionné via JavaScript")
         except Exception as e:
             print(f"      ❌ Impossible de sélectionner DS MEAD: {e}")
@@ -7655,13 +7683,13 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
         if not type_and_verify_field(driver, wait, "mainTab:form1:anneeId", current_year, "Année"):
             return_to_home_after_error(driver)
             return False
-        time.sleep(0.2)
+        hp.sleep(0.2)
 
         # ED.2.3: Entrer le numéro de série (from partial, avec vérification)
         if not type_and_verify_field(driver, wait, "mainTab:form1:serieId", shipper_data['serie'], "Série"):
             return_to_home_after_error(driver)
             return False
-        time.sleep(0.2)
+        hp.sleep(0.2)
 
         # ED.2.4: Entrer la clé (from partial, avec vérification)
         if not type_and_verify_field(driver, wait, "mainTab:form1:cleId", shipper_data['cle'], "Clé"):
@@ -7697,7 +7725,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             reference_input.clear()
             reference_input.send_keys(lta_reference_format1)
             print(f"      ✓ Référence saisie (Format 1): {lta_reference_format1}")
-            time.sleep(0.5)
+            hp.sleep(0.5)
         except Exception as e:
             print(f"      ❌ Erreur saisie référence: {e}")
             return_to_home_after_error(driver)
@@ -7712,7 +7740,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                 lieu_input.clear()
                 lieu_input.send_keys(shipper_data['loading_location'])
                 print(f"      ✓ Lieu de chargement: {shipper_data['loading_location']}")
-                time.sleep(1)
+                hp.sleep(1)
                 
                 # Sélectionner la première suggestion
                 lieu_suggestion = wait.until(
@@ -7720,7 +7748,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                 )
                 lieu_suggestion.click()
                 print("      ✓ Suggestion lieu sélectionnée")
-                time.sleep(0.5)
+                hp.sleep(0.5)
             except Exception as e:
                 print(f"      ⚠️  Erreur saisie lieu de chargement: {e}")
         
@@ -7734,7 +7762,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             wait.until(
                 EC.invisibility_of_element_located((By.CSS_SELECTOR, "div.ui-blockui"))
             )
-            time.sleep(1)
+            hp.sleep(1)
         except:
             pass
         
@@ -7746,22 +7774,22 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                     EC.element_to_be_clickable((By.ID, "mainTab:form1:confirmerRef"))
                 )
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", valider_ref_btn)
-                time.sleep(0.5)
+                hp.sleep(0.5)
                 
                 blockers = driver.find_elements(By.CSS_SELECTOR, "div.ui-blockui[style*='display: block']")
                 if blockers:
                     print(f"      ⏳ Blocker UI encore visible, attente... (tentative {attempt + 1}/{max_retries})")
-                    time.sleep(2)
+                    hp.sleep(2)
                     continue
                 
                 valider_ref_btn.click()
                 print("      ✓ Bouton 'Valider' cliqué")
-                time.sleep(3)
+                hp.sleep(3)
                 break
             except Exception as e:
                 if attempt < max_retries - 1:
                     print(f"      ⏳ Erreur clic (tentative {attempt + 1}/{max_retries}): {str(e)[:100]}")
-                    time.sleep(2)
+                    hp.sleep(2)
                 else:
                     print(f"      ❌ Erreur clic validation après {max_retries} tentatives: {e}")
                     return_to_home_after_error(driver)
@@ -7770,7 +7798,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
         # ED.3.3: Vérifier messages d'erreur ou de succès
         error_detected = False
         try:
-            time.sleep(2)
+            hp.sleep(2)
             
             error_msg = driver.find_elements(By.CSS_SELECTOR, "div.ui-messages-error-detail")
             if not error_msg or len(error_msg) == 0:
@@ -7788,7 +7816,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                     try:
                         close_btn = driver.find_element(By.CSS_SELECTOR, "a.ui-messages-close")
                         close_btn.click()
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                     except:
                         pass
                     
@@ -7796,31 +7824,31 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         EC.presence_of_element_located((By.ID, "mainTab:form1:referenceLotID"))
                     )
                     reference_input.clear()
-                    time.sleep(0.3)
+                    hp.sleep(0.3)
                     reference_input.send_keys(lta_reference_format2)
                     print(f"      ✓ Référence Format 2 saisie: {lta_reference_format2}")
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     
                     # Re-valider
                     for attempt in range(3):
                         try:
                             wait.until(EC.invisibility_of_element_located((By.CSS_SELECTOR, "div.ui-blockui")))
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                             valider_ref_btn = wait.until(EC.element_to_be_clickable((By.ID, "mainTab:form1:confirmerRef")))
                             driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", valider_ref_btn)
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                             valider_ref_btn.click()
                             print("      ✓ Bouton 'Valider' re-cliqué")
-                            time.sleep(3)
+                            hp.sleep(3)
                             break
                         except Exception as retry_e:
                             if attempt < 2:
-                                time.sleep(2)
+                                hp.sleep(2)
                             else:
                                 raise retry_e
                     
                     # Vérifier résultat Format 2
-                    time.sleep(1)
+                    hp.sleep(1)
                     error_msg_retry2 = driver.find_elements(By.CSS_SELECTOR, "div.ui-messages-error-detail")
                     if not error_msg_retry2:
                         error_msg_retry2 = driver.find_elements(By.CSS_SELECTOR, "span.ui-messages-error-detail")
@@ -7831,33 +7859,33 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         try:
                             close_btn = driver.find_element(By.CSS_SELECTOR, "a.ui-messages-close")
                             close_btn.click()
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                         except:
                             pass
                         
                         reference_input.clear()
-                        time.sleep(0.3)
+                        hp.sleep(0.3)
                         reference_input.send_keys(lta_reference_format3)
                         print(f"      ✓ Référence Format 3 saisie: {lta_reference_format3}")
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                         
                         # Re-valider
                         for attempt in range(3):
                             try:
                                 wait.until(EC.invisibility_of_element_located((By.CSS_SELECTOR, "div.ui-blockui")))
-                                time.sleep(0.5)
+                                hp.sleep(0.5)
                                 valider_ref_btn = wait.until(EC.element_to_be_clickable((By.ID, "mainTab:form1:confirmerRef")))
                                 driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", valider_ref_btn)
-                                time.sleep(0.5)
+                                hp.sleep(0.5)
                                 valider_ref_btn.click()
-                                time.sleep(3)
+                                hp.sleep(3)
                                 break
                             except:
                                 if attempt < 2:
-                                    time.sleep(2)
+                                    hp.sleep(2)
                         
                         # Vérifier résultat Format 3
-                        time.sleep(1)
+                        hp.sleep(1)
                         error_msg_retry3 = driver.find_elements(By.CSS_SELECTOR, "div.ui-messages-error-detail")
                         if not error_msg_retry3:
                             error_msg_retry3 = driver.find_elements(By.CSS_SELECTOR, "span.ui-messages-error-detail")
@@ -7898,7 +7926,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             for btn in close_btns:
                 try:
                     btn.click()
-                    time.sleep(0.3)
+                    hp.sleep(0.3)
                 except:
                     pass
             
@@ -7908,18 +7936,18 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                 try:
                     close_btn = msg.find_element(By.CSS_SELECTOR, "a.ui-messages-close")
                     close_btn.click()
-                    time.sleep(0.3)
+                    hp.sleep(0.3)
                 except:
                     pass
             
             # Attendre que les messages disparaissent
-            time.sleep(0.5)
+            hp.sleep(0.5)
         except:
             pass
         
         # ED.4.2: Attendre que le blocker UI disparaisse
         wait_for_ui_blocker_disappear(driver, timeout=10)
-        time.sleep(0.5)
+        hp.sleep(0.5)
         
         # ED.4.3: Cliquer sur l'onglet Quantités avec retry et JavaScript fallback
         max_retries = 3
@@ -7929,7 +7957,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             try:
                 if attempt > 0:
                     print(f"      🔄 Tentative {attempt + 1}/{max_retries}...")
-                    time.sleep(1)
+                    hp.sleep(1)
                     wait_for_ui_blocker_disappear(driver, timeout=5)
                 else:
                     print(f"      🔄 Tentative {attempt + 1}/{max_retries} (méthode Selenium)...")
@@ -7943,25 +7971,25 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                 # Scroller pour s'assurer que l'élément est visible
                 print("      📜 Scroll vers l'élément...")
                 driver.execute_script("arguments[0].scrollIntoView(true);", quantites_tab)
-                time.sleep(0.3)
+                hp.sleep(0.3)
                 
                 print("      🖱️  Tentative clic Selenium standard...")
                 quantites_tab.click()
                 print("      ✅ SUCCÈS: Onglet Quantités ouvert (méthode Selenium standard)")
-                time.sleep(2)
+                hp.sleep(2)
                 quantites_navigation_success = True
                 break  # Success, exit retry loop
             except Exception as e:
                 if attempt < max_retries - 1:
                     print(f"      ❌ Tentative {attempt + 1}/{max_retries} échouée: {e}")
                     print(f"      🔄 Retry avec JavaScript fallback...")
-                    time.sleep(1)
+                    hp.sleep(1)
                     # Retry avec JavaScript
                     try:
                         quantites_tab = driver.find_element(By.CSS_SELECTOR, "a[href='#mainTab:tab3']")
                         driver.execute_script("arguments[0].click();", quantites_tab)
                         print("      ✅ SUCCÈS: Onglet Quantités ouvert (méthode JavaScript fallback)")
-                        time.sleep(2)
+                        hp.sleep(2)
                         quantites_navigation_success = True
                         break  # Success with JS, exit retry loop
                     except Exception as js_err:
@@ -7996,7 +8024,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             poids_brut_input.clear()
             poids_brut_input.send_keys(str(total_p_brut))
             print(f"      ✓ Poids brut total saisi: {total_p_brut}")
-            time.sleep(0.5)
+            hp.sleep(0.5)
         except Exception as e:
             print(f"      ❌ Erreur saisie poids brut: {e}")
             driver.switch_to.default_content()
@@ -8011,7 +8039,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             nombre_contenants_input.clear()
             nombre_contenants_input.send_keys(str(total_p))
             print(f"      ✓ Nombre de contenants saisi: {total_p}")
-            time.sleep(0.5)
+            hp.sleep(0.5)
         except Exception as e:
             print(f"      ❌ Erreur saisie nombre contenants: {e}")
             driver.switch_to.default_content()
@@ -8026,7 +8054,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             )
             lta_tab.click()
             print("   ✓ Onglet LTA ouvert")
-            time.sleep(2)
+            hp.sleep(2)
         except Exception as e:
             print(f"   ❌ Erreur navigation onglet LTA: {e}")
             driver.switch_to.default_content()
@@ -8046,7 +8074,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             while not lot_creation_successful and retry_attempt < MAX_LOT_RETRIES:
                 if retry_attempt > 0:
                     print(f"\n   🔄 RETRY lot {dum_index} - Tentative {retry_attempt + 1}/{MAX_LOT_RETRIES}...")
-                    time.sleep(2)  # Pause before retry
+                    hp.backoff_pause(retry_attempt, f"lot {dum_index}")
                 # Référence du lot de CETTE tentative (None tant qu'elle n'est pas calculée):
                 # utilisée par recover_ed_lot_form pour ne supprimer que ce lot-ci, jamais le précédent.
                 lot_reference = None
@@ -8064,7 +8092,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             )
                             nouveau_lot_btn.click()
                             print(f"      ✓ Bouton 'Nouveau' lot cliqué")
-                            time.sleep(2)
+                            hp.sleep(2)
                         except Exception as e:
                             print(f"      ❌ Erreur clic 'Nouveau' lot: {e}")
                             raise Exception("Lot creation error")
@@ -8087,7 +8115,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                     
                     # Attendre que le blocker UI disparaisse après le clic "Nouveau"
                     wait_for_ui_blocker_disappear(driver, timeout=10)
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     
                     # Retry avec plusieurs tentatives pour saisir la référence
                     reference_entered = False
@@ -8097,7 +8125,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         try:
                             if ref_attempt > 0:
                                 print(f"         🔄 Tentative saisie référence {ref_attempt + 1}/{max_ref_attempts}...")
-                                time.sleep(1)
+                                hp.sleep(1)
                                 wait_for_ui_blocker_disappear(driver, timeout=5)
                             
                             # Attendre que le champ soit présent ET interactable
@@ -8113,7 +8141,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             
                             # Scroll vers l'élément pour s'assurer qu'il est visible
                             driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", ref_lot_input)
-                            time.sleep(0.3)
+                            hp.sleep(0.3)
                             
                             # Attendre que le blocker disparaisse avant de saisir
                             wait_for_ui_blocker_disappear(driver, timeout=3)
@@ -8121,7 +8149,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             # Essayer de saisir avec Selenium
                             try:
                                 ref_lot_input.clear()
-                                time.sleep(0.2)
+                                hp.sleep(0.2)
                                 ref_lot_input.send_keys(lot_reference)
                                 
                                 # Vérifier que la valeur a été saisie correctement
@@ -8164,7 +8192,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         except Exception as e:
                             if ref_attempt < max_ref_attempts - 1:
                                 print(f"         ⚠️  Tentative {ref_attempt + 1} échouée: {e}")
-                                time.sleep(1)
+                                hp.sleep(1)
                             else:
                                 print(f"      ❌ Erreur saisie référence lot après {max_ref_attempts} tentatives: {e}")
                                 raise
@@ -8172,7 +8200,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                     if not reference_entered:
                         raise Exception(f"Impossible de saisir la référence après {max_ref_attempts} tentatives")
                     
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     
                     # LOT.2b: Ligne dépotée (toujours 1)
                     try:
@@ -8182,7 +8210,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         ligne_input.clear()
                         ligne_input.send_keys("1")
                         print(f"      ✓ Ligne dépotée: 1")
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                     except Exception as e:
                         print(f"      ❌ Erreur saisie ligne dépotée: {e}")
                         raise Exception("Field entry error")
@@ -8195,7 +8223,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         radio_box = driver.find_element(By.XPATH, "//input[@id='mainTab:detailLot:entete_section_form:radioChoixDestinataire:1']/parent::div/following-sibling::div[@class='ui-radiobutton-box ui-widget ui-corner-all ui-state-default']")
                         radio_box.click()
                         print(f"      ✓ Option ICE sélectionnée")
-                        time.sleep(2)
+                        hp.sleep(2)
                     except Exception as e:
                         print(f"      ⚠️  Erreur sélection radio ICE (méthode 1): {e}")
                         try:
@@ -8209,7 +8237,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             }
                             """
                             driver.execute_script(js_code)
-                            time.sleep(2)
+                            hp.sleep(2)
                             print(f"      ✓ Option ICE sélectionnée via JavaScript")
                         except Exception as e2:
                             print(f"      ❌ Erreur sélection radio ICE: {e2}")
@@ -8240,10 +8268,10 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             
                             from selenium.webdriver.common.keys import Keys
                             ice_input.send_keys(Keys.TAB)
-                            time.sleep(1)
+                            hp.sleep(1)
                             
                             print(f"      ⏳ Attente du chargement des informations ICE...")
-                            time.sleep(3)
+                            hp.sleep(3)
                             
                             try:
                                 WebDriverWait(driver, 5).until(
@@ -8259,7 +8287,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         except Exception as e:
                             if ice_attempt < 2:
                                 print(f"      ⚠️  Tentative {ice_attempt + 1}/3 ICE échouée: {e}")
-                                time.sleep(1)
+                                hp.sleep(1)
                             else:
                                 print(f"      ❌ Erreur saisie ICE après 3 tentatives: {e}")
                                 raise Exception("Field entry error")
@@ -8278,7 +8306,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         print(f"      ✓ En-tête lot validé")
                         
                         print(f"      ⏳ Attente du traitement de la validation...")
-                        time.sleep(4)
+                        hp.sleep(4)
                         
                         try:
                             WebDriverWait(driver, 5).until(
@@ -8302,7 +8330,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         )
                         nouveau_ligne_btn.click()
                         print(f"      ✓ Bouton 'Nouveau' ligne cliqué")
-                        time.sleep(2)
+                        hp.sleep(2)
                     except Exception as e:
                         print(f"      ❌ Erreur clic 'Nouveau' ligne: {e}")
                         print(f"      🔍 Tentative de recherche alternative...")
@@ -8312,7 +8340,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             )
                             driver.execute_script("arguments[0].click();", nouveau_ligne_btn_alt)
                             print(f"      ✓ Bouton 'Nouveau' ligne cliqué (méthode alternative)")
-                            time.sleep(2)
+                            hp.sleep(2)
                         except Exception as e2:
                             print(f"      ❌ Erreur clic 'Nouveau' ligne (alternative): {e2}")
                             raise Exception("Field entry error")
@@ -8325,14 +8353,14 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         )
                         type_contenant_input.clear()
                         type_contenant_input.send_keys("colis")
-                        time.sleep(2)
+                        hp.sleep(2)
                         
                         colis_suggestion = wait.until(
                             EC.element_to_be_clickable((By.XPATH, "//li[contains(@data-item-label, 'COLIS(216)')]"))
                         )
                         colis_suggestion.click()
                         print(f"      ✓ COLIS(216) sélectionné")
-                        time.sleep(1)
+                        hp.sleep(1)
                     except Exception as e:
                         print(f"      ❌ Erreur type contenant: {e}")
                         raise Exception("Field entry error")
@@ -8348,15 +8376,15 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             
                             # Clear multiple times to ensure field is empty
                             nbr_contenants_input.clear()
-                            time.sleep(0.2)
+                            hp.sleep(0.2)
                             nbr_contenants_input.send_keys(Keys.CONTROL + "a")
                             nbr_contenants_input.send_keys(Keys.DELETE)
-                            time.sleep(0.2)
+                            hp.sleep(0.2)
                             
                             # Send the value
                             nbr_contenants_value = str(int(dum_data['p']))  # Ensure integer
                             nbr_contenants_input.send_keys(nbr_contenants_value)
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                             
                             # Re-find element before verification to avoid stale element
                             nbr_contenants_input_verify = driver.find_element(By.XPATH, "//input[contains(@name, 'nbrContenants')]")
@@ -8369,14 +8397,14 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             else:
                                 print(f"      ⚠️  Tentative {attempt + 1}/3: Valeur entrée incorrecte ({entered_value} au lieu de {dum_data['p']})")
                                 if attempt < 2:
-                                    time.sleep(0.5)
+                                    hp.sleep(0.5)
                                     continue
                         except Exception as e:
                             if attempt < 2:
                                 print(f"      ⚠️  Tentative {attempt + 1}/3 échouée: {e}")
                                 if "stale element" in str(e).lower():
                                     print(f"      ℹ️  Stale element - retry saisie nombre contenants")
-                                time.sleep(0.5)
+                                hp.sleep(0.5)
                             else:
                                 print(f"      ❌ Erreur saisie nombre contenants après 3 tentatives: {e}")
                                 raise Exception("Field entry error")
@@ -8395,15 +8423,15 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             
                             # Clear multiple times to ensure field is empty
                             poids_brut_input.clear()
-                            time.sleep(0.2)
+                            hp.sleep(0.2)
                             poids_brut_input.send_keys(Keys.CONTROL + "a")
                             poids_brut_input.send_keys(Keys.DELETE)
-                            time.sleep(0.2)
+                            hp.sleep(0.2)
                             
                             # Send the value (keep decimals)
                             poids_brut_value = str(float(dum_data['p_brut']))  # Ensure float
                             poids_brut_input.send_keys(poids_brut_value)
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                             
                             # Re-find element before verification to avoid stale element
                             poids_brut_input_verify = driver.find_element(By.XPATH, "//input[contains(@name, 'poidBru_input')]")
@@ -8420,24 +8448,24 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                                     else:
                                         print(f"      ⚠️  Tentative {attempt + 1}/3: Valeur entrée incorrecte ({entered_value} au lieu de {dum_data['p_brut']})")
                                         if attempt < 2:
-                                            time.sleep(0.5)
+                                            hp.sleep(0.5)
                                             continue
                                 except ValueError:
                                     print(f"      ⚠️  Tentative {attempt + 1}/3: Valeur non numérique ({entered_value})")
                                     if attempt < 2:
-                                        time.sleep(0.5)
+                                        hp.sleep(0.5)
                                         continue
                             else:
                                 print(f"      ⚠️  Tentative {attempt + 1}/3: Champ vide après saisie")
                                 if attempt < 2:
-                                    time.sleep(0.5)
+                                    hp.sleep(0.5)
                                     continue
                         except Exception as e:
                             if attempt < 2:
                                 print(f"      ⚠️  Tentative {attempt + 1}/3 échouée: {e}")
                                 if "stale element" in str(e).lower():
                                     print(f"      ℹ️  Stale element - retry saisie poids brut")
-                                time.sleep(0.5)
+                                hp.sleep(0.5)
                             else:
                                 print(f"      ❌ Erreur saisie poids brut après 3 tentatives: {e}")
                                 raise Exception("Field entry error")
@@ -8454,7 +8482,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         marque_textarea.clear()
                         marque_textarea.send_keys(lta_reference_format1)
                         print(f"      ✓ Marque: {lta_reference_format1}")
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                     except Exception as e:
                         print(f"      ❌ Erreur marque: {e}")
                         raise Exception("Field entry error")
@@ -8467,7 +8495,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         nature_textarea.clear()
                         nature_textarea.send_keys("courrier e-commerce")
                         print(f"      ✓ Nature marchandise: courrier e-commerce")
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                     except Exception as e:
                         print(f"      ❌ Erreur nature marchandise: {e}")
                         raise Exception("Field entry error")
@@ -8480,7 +8508,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         ngp_input.clear()
                         ngp_input.send_keys("9999")
                         print(f"      ✓ Code NGP: 9999")
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                     except Exception as e:
                         print(f"      ❌ Erreur NGP: {e}")
                         raise Exception("Field entry error")
@@ -8492,7 +8520,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         )
                         add_ngp_btn.click()
                         print(f"      ✓ Code NGP ajouté")
-                        time.sleep(1)
+                        hp.sleep(1)
                     except Exception as e:
                         print(f"      ❌ Erreur ajout NGP: {e}")
                         raise Exception("Field entry error")
@@ -8515,12 +8543,12 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                                     print(f"      ⚠️  Tentative {verify_attempt + 1}/3: Nombre de contenants = 0, re-remplissage...")
                                     # Refill the field
                                     nbr_contenants_final.clear()
-                                    time.sleep(0.2)
+                                    hp.sleep(0.2)
                                     nbr_contenants_final.send_keys(Keys.CONTROL + "a")
                                     nbr_contenants_final.send_keys(Keys.DELETE)
-                                    time.sleep(0.2)
+                                    hp.sleep(0.2)
                                     nbr_contenants_final.send_keys(str(int(dum_data['p'])))
-                                    time.sleep(0.5)
+                                    hp.sleep(0.5)
                                     continue
                                 else:
                                     print(f"      ❌ ERREUR CRITIQUE: Nombre de contenants = 0 après 3 tentatives!")
@@ -8539,12 +8567,12 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                                     print(f"      ⚠️  Tentative {verify_attempt + 1}/3: Poids brut = 0, re-remplissage...")
                                     # Refill the field
                                     poids_brut_final.clear()
-                                    time.sleep(0.2)
+                                    hp.sleep(0.2)
                                     poids_brut_final.send_keys(Keys.CONTROL + "a")
                                     poids_brut_final.send_keys(Keys.DELETE)
-                                    time.sleep(0.2)
+                                    hp.sleep(0.2)
                                     poids_brut_final.send_keys(str(float(dum_data['p_brut'])))
-                                    time.sleep(0.5)
+                                    hp.sleep(0.5)
                                     continue
                                 else:
                                     print(f"      ❌ ERREUR CRITIQUE: Poids brut = 0 après 3 tentatives!")
@@ -8560,7 +8588,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         except Exception as e:
                             if verify_attempt < 2:
                                 print(f"      ⚠️  Tentative {verify_attempt + 1}/3 échouée: {e}")
-                                time.sleep(0.5)
+                                hp.sleep(0.5)
                             else:
                                 print(f"      ❌ Erreur vérification finale après 3 tentatives: {e}")
                                 raise
@@ -8569,7 +8597,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         print(f"      ❌ Impossible de valider les champs après 3 tentatives")
                         raise Exception("Field validation error")
                     
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     
                     # ==================================================================
                     # ÉTAPE: Valider la ligne marchandise
@@ -8582,11 +8610,11 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         try:
                             if val_attempt > 0:
                                 print(f"         🔄 Tentative validation {val_attempt + 1}/3...")
-                                time.sleep(1)
+                                hp.sleep(1)
                             
                             # Attendre que le blocker UI disparaisse
                             wait_for_ui_blocker_disappear(driver, timeout=10)
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                             
                             # Chercher le bouton
                             valider_ligne_btn = wait.until(
@@ -8595,7 +8623,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             
                             # Scroll into view
                             driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", valider_ligne_btn)
-                            time.sleep(0.3)
+                            hp.sleep(0.3)
                             
                             # Attendre que le blocker disparaisse avant de cliquer
                             wait_for_ui_blocker_disappear(driver, timeout=5)
@@ -8630,7 +8658,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                     
                     # Attendre que le blocker disparaisse après validation
                     wait_for_ui_blocker_disappear(driver, timeout=10)
-                    time.sleep(2)
+                    hp.sleep(2)
 
                     # Relire la ligne enregistrée (BADR l'a parfois gardée vide) → correction sur place
                     if not ensure_lot_line_saved(driver, dum_data['p'], dum_data['p_brut'], lta_reference_format1):
@@ -8660,7 +8688,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             reuse_current_lot_form = True
                             try:
                                 wait_for_ui_blocker_disappear(driver, timeout=5)
-                                time.sleep(1)
+                                hp.sleep(1)
                             except:
                                 pass
                             continue  # Retry the lot in while loop
@@ -8672,7 +8700,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             reuse_current_lot_form = True
                             try:
                                 wait_for_ui_blocker_disappear(driver, timeout=5)
-                                time.sleep(1)
+                                hp.sleep(1)
                             except:
                                 pass
                             continue  # Retry the lot in while loop
@@ -8711,7 +8739,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             sauvegarder_link.click()
             ED_SAVE_CLICKED['value'] = True  # un ED est désormais enregistré dans BADR
             print("   ✓ Bouton 'SAUVEGARDER' cliqué")
-            time.sleep(3)
+            hp.sleep(3)
         except Exception as e:
             print(f"   ❌ Erreur sauvegarde: {e}")
             raise Exception("Validation error")
@@ -8724,7 +8752,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             )
             valider_link.click()
             print("   ✓ Bouton 'VALIDER' cliqué")
-            time.sleep(4)
+            hp.sleep(4)
         except Exception as e:
             print(f"   ❌ Erreur validation: {e}")
             raise Exception("Validation error")
@@ -8732,7 +8760,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
         # Check validation result
         print("\n🔍 Vérification du résultat de validation...")
         try:
-            time.sleep(2)
+            hp.sleep(2)
             error_containers = driver.find_elements(By.CSS_SELECTOR, "div.ui-messages-error")
             
             if error_containers and len(error_containers) > 0:
@@ -8763,7 +8791,7 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             for extract_attempt in range(3):
                 try:
                     if extract_attempt > 0:
-                        time.sleep(1)
+                        hp.sleep(1)
                     
                     reference_table = wait.until(
                         EC.presence_of_element_located((By.CSS_SELECTOR, "table.reference"))
@@ -9153,7 +9181,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         shipper_input.clear()
         shipper_input.send_keys(shipper_name)
         print(f"      ✓ Expéditeur: {shipper_name}")
-        time.sleep(0.5)
+        hp.sleep(0.5)
         
         # 2. Total Value
         print("   2️⃣ Montant total...")
@@ -9163,7 +9191,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         total_value_input.clear()
         total_value_input.send_keys(str(dum_data.get('total_value', 0)))
         print(f"      ✓ Valeur totale: {dum_data.get('total_value', 0)}")
-        time.sleep(0.5)
+        hp.sleep(0.5)
         
         # 3. Total Gross Weight
         print("   3️⃣ Poids brut total...")
@@ -9173,7 +9201,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         gross_weight_input.clear()
         gross_weight_input.send_keys(str(dum_data.get('total_gross_weight', 0)))
         print(f"      ✓ Poids brut: {dum_data.get('total_gross_weight', 0)}")
-        time.sleep(0.5)
+        hp.sleep(0.5)
         
         # 4. Freight Amount
         print("   4️⃣ Montant fret...")
@@ -9183,7 +9211,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         freight_input.clear()
         freight_input.send_keys(str(dum_data.get('total_freight', 0)))
         print(f"      ✓ Fret: {dum_data.get('total_freight', 0)}")
-        time.sleep(0.5)
+        hp.sleep(0.5)
         
         # 5. Insurance Amount
         print("   5️⃣ Montant assurance...")
@@ -9193,7 +9221,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         insurance_input.clear()
         insurance_input.send_keys(str(dum_data.get('insurance', 0)))
         print(f"      ✓ Assurance: {dum_data.get('insurance', 0)}")
-        time.sleep(0.5)
+        hp.sleep(0.5)
         
         # 6. Credit Removal Selection (select the only available option)
         print("   6️⃣ Crédit d'enlèvement...")
@@ -9204,7 +9232,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             )
             credit_trigger.click()
             print("      ✓ Dropdown crédit ouvert")
-            time.sleep(1)
+            hp.sleep(1)
             
             # Select the option "3095361 - National - 30"
             # L'option devrait apparaître dans une liste ul.ui-selectonemenu-items
@@ -9231,13 +9259,13 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 label.textContent = '3095361 - National - 30';
                 """
                 driver.execute_script(js_code)
-                time.sleep(0.5)
+                hp.sleep(0.5)
                 print("      ✓ Crédit sélectionné via JavaScript")
             except Exception as e2:
                 print(f"      ❌ Impossible de sélectionner le crédit: {e2}")
                 print("      ⚠️  Continuons sans crédit sélectionné...")
         
-        time.sleep(1)
+        hp.sleep(1)
         
         print(f"\n   ✅ Formulaire initial rempli pour {dum_data.get('sheet_name', 'DUM')}")
         
@@ -9251,9 +9279,9 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             WebDriverWait(driver, 5).until_not(
                 EC.presence_of_element_located((By.CSS_SELECTOR, "div.ui-blockui[style*='display: block']"))
             )
-            time.sleep(1)
+            hp.sleep(1)
         except:
-            time.sleep(2)  # Fallback: attendre 2 secondes
+            hp.sleep(2)  # Fallback: attendre 2 secondes
         
         # Tentative avec retry et fallback JavaScript
         max_retries = 3
@@ -9268,24 +9296,24 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 blockers = driver.find_elements(By.CSS_SELECTOR, "div.ui-blockui[style*='display: block']")
                 if blockers:
                     print(f"      ⏳ Blocker UI encore visible, attente... (tentative {attempt + 1}/{max_retries})")
-                    time.sleep(2)
+                    hp.sleep(2)
                     continue
                 
                 # Scroll pour s'assurer que l'élément est visible
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", articles_tab)
-                time.sleep(0.5)
+                hp.sleep(0.5)
                 
                 # Tenter le clic avec Selenium
                 articles_tab.click()
                 print("      ✓ Onglet 'Articles' cliqué")
-                time.sleep(2)
+                hp.sleep(2)
                 articles_navigation_success = True
                 break  # Succès, sortir de la boucle
                 
             except Exception as e:
                 if attempt < max_retries - 1:
                     print(f"      ⏳ Erreur clic (tentative {attempt + 1}/{max_retries}): {str(e)[:100]}")
-                    time.sleep(2)
+                    hp.sleep(2)
                 else:
                     # Dernière tentative avec JavaScript
                     print(f"      ⚠️  Selenium échoué, utilisation de JavaScript...")
@@ -9293,7 +9321,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         articles_tab = driver.find_element(By.CSS_SELECTOR, "a[href='#mainTab:tab1']")
                         driver.execute_script("arguments[0].click();", articles_tab)
                         print("      ✓ Onglet 'Articles' cliqué (via JavaScript)")
-                        time.sleep(2)
+                        hp.sleep(2)
                         articles_navigation_success = True
                         break
                     except Exception as js_error:
@@ -9323,10 +9351,10 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             print("\n   🏠 Nettoyage: Retour à l'accueil...")
             try:
                 driver.switch_to.default_content()
-                time.sleep(1)
+                hp.sleep(1)
                 # Rafraîchir la page pour revenir à l'état initial
                 driver.get(driver.current_url.split('#')[0])
-                time.sleep(2)
+                hp.sleep(2)
                 print("      ✓ Retour à l'état initial")
             except Exception as cleanup_err:
                 print(f"      ⚠️  Erreur nettoyage: {cleanup_err}")
@@ -9349,7 +9377,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             print(f"      ✓ Fichier uploadé: {os.path.basename(sheet_file_path)}")
             
             # Attendre que l'upload soit traité
-            time.sleep(3)
+            hp.sleep(3)
             
         except Exception as e:
             print(f"      ❌ Erreur upload fichier: {e}")
@@ -9365,7 +9393,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         print(f"      📊 Positions attendues (summary_file): {expected_positions}")
         
         # Attendre que la table soit chargée après l'upload
-        time.sleep(2)
+        hp.sleep(2)
         
         try:
             # Lire le nombre de positions calculé par le système
@@ -9416,7 +9444,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 EC.invisibility_of_element_located((By.CSS_SELECTOR, "div.ui-blockui"))
             )
             print("      ✓ Traitement terminé")
-            time.sleep(1)  # Petite pause supplémentaire pour la stabilité
+            hp.sleep(1)  # Petite pause supplémentaire pour la stabilité
         except Exception as e:
             print(f"      ⚠️  Timeout attente blocker (peut être déjà disparu): {e}")
             # Continuer quand même
@@ -9445,7 +9473,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 # Utiliser JavaScript si le clic est intercepté
                 driver.execute_script("arguments[0].click();", demandes_diverses_tab)
                 print("      ✓ Onglet 'Demandes diverses' cliqué (via JavaScript)")
-            time.sleep(2)
+            hp.sleep(2)
         except Exception as e:
             print(f"      ❌ Erreur navigation vers 'Demandes diverses': {e}")
             return False
@@ -9464,7 +9492,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             except:
                 autre_link.click()
                 print("      ✓ Lien 'Autre(01)' cliqué")
-            time.sleep(2)
+            hp.sleep(2)
         except Exception as e:
             print(f"      ❌ Erreur clic 'Autre(01)': {e}")
             # Essayer méthode alternative: chercher dans le tableau
@@ -9473,7 +9501,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 autre_link_alt = driver.find_element(By.XPATH, "//td[@role='gridcell']//a[contains(@class, 'ui-commandlink') and contains(text(), 'Autre')]")
                 driver.execute_script("arguments[0].click();", autre_link_alt)
                 print("      ✓ Lien 'Autre(01)' cliqué (méthode alternative)")
-                time.sleep(2)
+                hp.sleep(2)
             except Exception as e2:
                 print(f"      ❌ Erreur méthode alternative: {e2}")
                 return False
@@ -9486,9 +9514,9 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             wait.until(
                 EC.invisibility_of_element_located((By.CSS_SELECTOR, "div.ui-blockui"))
             )
-            time.sleep(1)
+            hp.sleep(1)
         except:
-            time.sleep(2)  # Fallback: attendre 2 secondes
+            hp.sleep(2)  # Fallback: attendre 2 secondes
         
         # Utiliser directement la méthode qui fonctionne (recherche par pattern d'ID)
         try:
@@ -9499,7 +9527,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             
             # Scroll pour s'assurer que l'élément est visible
             driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", textarea)
-            time.sleep(0.5)
+            hp.sleep(0.5)
             
             # Lire le texte actuel - essayer plusieurs méthodes
             current_text = textarea.get_attribute("value")
@@ -9530,7 +9558,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             # Mettre à jour le textarea - essayer d'abord avec Selenium, puis JavaScript si échoue
             try:
                 textarea.clear()
-                time.sleep(0.3)
+                hp.sleep(0.3)
                 textarea.send_keys(new_text)
                 print(f"      ✓ Texte mis à jour (Selenium): {new_text}")
             except Exception as selenium_error:
@@ -9547,7 +9575,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 """, textarea, new_text)
                 print(f"      ✓ Texte mis à jour (JavaScript): {new_text}")
             
-            time.sleep(1)
+            hp.sleep(1)
         except Exception as e:
             print(f"      ❌ Erreur modification textarea: {e}")
             # Méthode de secours: chercher par XPath général
@@ -9580,7 +9608,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 """, textarea_alt, new_text)
                 print(f"      ✓ Texte mis à jour (méthode de secours - JavaScript): {new_text}")
                 
-                time.sleep(1)
+                hp.sleep(1)
             except Exception as e2:
                 print(f"      ❌ Erreur méthode de secours: {e2}")
                 return False
@@ -9593,7 +9621,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             )
             confirmer_btn.click()
             print("      ✓ Bouton 'Confirmer' cliqué")
-            time.sleep(2)
+            hp.sleep(2)
         except Exception as e:
             print(f"      ❌ Erreur confirmation demande (ID): {e}")
             # Méthode alternative: chercher par texte
@@ -9602,7 +9630,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 confirmer_btn_alt = driver.find_element(By.XPATH, "//button[contains(@class, 'ui-button')]//span[text()='Confirmer']/..")
                 driver.execute_script("arguments[0].click();", confirmer_btn_alt)
                 print("      ✓ Bouton 'Confirmer' cliqué (méthode alternative)")
-                time.sleep(2)
+                hp.sleep(2)
             except Exception as e2:
                 print(f"      ❌ Erreur confirmation alternative: {e2}")
                 return False
@@ -9617,9 +9645,9 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             wait.until(
                 EC.invisibility_of_element_located((By.CSS_SELECTOR, "div.ui-blockui"))
             )
-            time.sleep(1)
+            hp.sleep(1)
         except:
-            time.sleep(2)  # Fallback: attendre 2 secondes
+            hp.sleep(2)  # Fallback: attendre 2 secondes
         
         # Tentative avec retry et fallback JavaScript
         max_retries = 3
@@ -9633,23 +9661,23 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 blockers = driver.find_elements(By.CSS_SELECTOR, "div.ui-blockui[style*='display: block']")
                 if blockers:
                     print(f"      ⏳ Blocker UI encore visible, attente... (tentative {attempt + 1}/{max_retries})")
-                    time.sleep(2)
+                    hp.sleep(2)
                     continue
                 
                 # Scroll pour s'assurer que l'élément est visible
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", moyen_transport_tab)
-                time.sleep(0.5)
+                hp.sleep(0.5)
                 
                 # Tenter le clic avec Selenium
                 moyen_transport_tab.click()
                 print("      ✓ Onglet 'Moyen de transport' cliqué")
-                time.sleep(2)
+                hp.sleep(2)
                 break  # Succès, sortir de la boucle
                 
             except Exception as e:
                 if attempt < max_retries - 1:
                     print(f"      ⏳ Erreur clic (tentative {attempt + 1}/{max_retries}): {str(e)[:100]}")
-                    time.sleep(2)
+                    hp.sleep(2)
                 else:
                     # Dernière tentative avec JavaScript
                     print(f"      ⚠️  Selenium échoué, utilisation de JavaScript...")
@@ -9657,7 +9685,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         moyen_transport_tab = driver.find_element(By.CSS_SELECTOR, "a[href='#mainTab:tab11']")
                         driver.execute_script("arguments[0].click();", moyen_transport_tab)
                         print("      ✓ Onglet 'Moyen de transport' cliqué (via JavaScript)")
-                        time.sleep(2)
+                        hp.sleep(2)
                         break
                     except Exception as js_error:
                         print(f"      ❌ Erreur navigation vers 'Moyen de transport' (toutes méthodes échouées): {js_error}")
@@ -9672,7 +9700,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             )
             sans_transport_checkbox.click()
             print("      ✓ Checkbox 'Sans moyen de transport' cochée")
-            time.sleep(1)
+            hp.sleep(1)
         except Exception as e:
             print(f"      ⚠️  Erreur checkbox (méthode UI): {e}")
             # Méthode alternative: JavaScript
@@ -9685,7 +9713,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 checkbox.dispatchEvent(event);
                 """
                 driver.execute_script(js_code)
-                time.sleep(0.5)
+                hp.sleep(0.5)
                 print("      ✓ Checkbox cochée via JavaScript")
             except Exception as e2:
                 print(f"      ❌ Impossible de cocher 'Sans moyen de transport': {e2}")
@@ -9887,14 +9915,14 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             try:
                 # Attendre que le blocker UI disparaisse
                 wait_for_ui_blocker_disappear(driver, timeout=10)
-                time.sleep(1)
+                hp.sleep(1)
                 
                 preapurement_tab = wait.until(
                     EC.element_to_be_clickable((By.CSS_SELECTOR, "a[href='#mainTab:tab3']"))
                 )
                 preapurement_tab.click()
                 print("      ✓ Onglet 'Préapurement DS' cliqué")
-                time.sleep(2)
+                hp.sleep(2)
             except Exception as e:
                 print(f"      ❌ Erreur navigation 'Préapurement DS': {e}")
                 # Retry avec JavaScript si le clic échoue
@@ -9903,7 +9931,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                     driver.execute_script("arguments[0].click();", 
                         driver.find_element(By.CSS_SELECTOR, "a[href='#mainTab:tab3']"))
                     print("      ✓ Onglet 'Préapurement DS' cliqué (JS)")
-                    time.sleep(2)
+                    hp.sleep(2)
                 except Exception as js_err:
                     print(f"      ❌ Échec retry JavaScript: {js_err}")
                     return False
@@ -9916,7 +9944,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 )
                 nouveau_preap_btn.click()
                 print("      ✓ Bouton 'Nouveau' cliqué")
-                time.sleep(2)
+                hp.sleep(2)
             except Exception as e:
                 print(f"      ❌ Erreur clic 'Nouveau': {e}")
                 return False
@@ -9936,7 +9964,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             # PDS.3.1: Sélectionner type DS
             try:
                 print("      ⏳ Attente du chargement du formulaire...")
-                time.sleep(2)
+                hp.sleep(2)
                 # Determine DS type based on first lot (for the initial form before loop)
                 # For exception case DUM 1: first lot uses DS MEAD(03), others use Depotage(05)
                 use_ds_mead = False
@@ -9953,7 +9981,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 )
                 type_ds_trigger.click()
                 print("      ✓ Menu Type DS ouvert")
-                time.sleep(1)
+                hp.sleep(1)
                 
                 # Select correct DS type based on lot flag
                 if use_ds_mead:
@@ -9970,7 +9998,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                     )
                     depotage_option.click()
                     print("      ✓ Type DS: Depotage(05)")
-                time.sleep(1)
+                hp.sleep(1)
             except Exception as e:
                 print(f"      ❌ Impossible de sélectionner Type DS: {e}")
                 return False
@@ -9983,7 +10011,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 bureau_input.clear()
                 bureau_input.send_keys("301")
                 print("      ✓ Bureau: 301")
-                time.sleep(0.5)
+                hp.sleep(0.5)
             except Exception as e:
                 print(f"      ❌ Erreur saisie bureau: {e}")
                 return False
@@ -9996,7 +10024,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 regime_input.clear()
                 regime_input.send_keys("000")
                 print("      ✓ Régime: 000")
-                time.sleep(0.5)
+                hp.sleep(0.5)
             except Exception as e:
                 print(f"      ❌ Erreur saisie régime: {e}")
                 return False
@@ -10009,7 +10037,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 current_year, "Année", by=By.XPATH
             ):
                 return False
-            time.sleep(0.2)
+            hp.sleep(0.2)
 
             # PDS.3.5: Série DS (avec vérification de la saisie)
             if not type_and_verify_field(
@@ -10018,7 +10046,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 ds_serie, "Série", by=By.XPATH
             ):
                 return False
-            time.sleep(0.2)
+            hp.sleep(0.2)
 
             # PDS.3.6: Clé DS (avec vérification de la saisie)
             if not type_and_verify_field(
@@ -10092,7 +10120,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         )
                         nouveau_preap_btn.click()
                         print(f"         ✓ Bouton 'Nouveau' cliqué pour {lot_label}")
-                        time.sleep(2)
+                        hp.sleep(2)
                         
                         # Re-remplir les champs communs (Type DS, Bureau, Régime, Année, Série, Clé)
                         print(f"         📝 Re-remplissage des champs pour {lot_label}...")
@@ -10104,7 +10132,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                                 EC.element_to_be_clickable((By.CSS_SELECTOR, "div#mainTab\\:form3\\:typeDsId div.ui-selectonemenu-trigger"))
                             )
                             type_ds_trigger.click()
-                            time.sleep(1)
+                            hp.sleep(1)
                             if use_mead_for_this_lot:
                                 ds_mead_opt = wait.until(
                                     EC.element_to_be_clickable((By.XPATH, "//li[@data-label='DS MEAD(03)']"))
@@ -10116,7 +10144,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                                     EC.element_to_be_clickable((By.XPATH, "//li[@data-label='Depotage(05)']"))
                                 )
                                 depotage_option.click()
-                            time.sleep(1)
+                            hp.sleep(1)
                         except:
                             # Fallback JavaScript
                             ds_value = '03' if use_mead_for_this_lot else '05'
@@ -10124,19 +10152,19 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                                 var select = document.getElementById('mainTab:form3:typeDsId_input');
                                 if (select) {{ select.value = '{ds_value}'; select.dispatchEvent(new Event('change', {{ bubbles: true }})); }}
                             """)
-                            time.sleep(1)
+                            hp.sleep(1)
                         
                         # Bureau, Régime, Année, Série, Clé (use current lot's DS values)
                         driver.find_element(By.XPATH, "//input[contains(@id, 'bureauId') or contains(@name, 'bureauId')]").send_keys("301")
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                         driver.find_element(By.XPATH, "//input[contains(@id, 'regimeId') or contains(@name, 'regimeId')]").send_keys("000")
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                         driver.find_element(By.XPATH, "//input[contains(@id, 'anneeId') or contains(@name, 'anneeId')]").send_keys(str(time.strftime("%Y")))
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                         driver.find_element(By.XPATH, "//input[contains(@id, 'serieId') or contains(@name, 'serieId')]").send_keys(current_ds_serie)
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                         driver.find_element(By.XPATH, "//input[contains(@id, 'cleId') or contains(@name, 'cleId')]").send_keys(current_ds_cle)
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                         
                         print(f"         ✓ Champs re-remplis pour {lot_label}")
                         
@@ -10149,7 +10177,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                                 lieu_input.clear()
                                 lieu_input.send_keys(loading_location)
                                 print(f"         ✓ Lieu chargement: {loading_location}")
-                                time.sleep(2)
+                                hp.sleep(2)
                                 
                                 # Sélectionner la première suggestion
                                 try:
@@ -10158,7 +10186,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                                     )
                                     lieu_suggestion.click()
                                     print("         ✓ Suggestion lieu sélectionnée")
-                                    time.sleep(1)
+                                    hp.sleep(1)
                                 except:
                                     print("         ⚠️  Aucune suggestion trouvée, on continue...")
                             except Exception as e:
@@ -10177,7 +10205,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         lieu_input.clear()
                         lieu_input.send_keys(loading_location)
                         print(f"         ✓ Lieu chargement: {loading_location}")
-                        time.sleep(2)
+                        hp.sleep(2)
                         
                         # Sélectionner la première suggestion
                         try:
@@ -10186,7 +10214,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                             )
                             lieu_suggestion.click()
                             print("         ✓ Suggestion lieu sélectionnée")
-                            time.sleep(1)
+                            hp.sleep(1)
                         except:
                             print("         ⚠️  Aucune suggestion trouvée, on continue...")
                     except Exception as e:
@@ -10200,7 +10228,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                     lot_ref_input.clear()
                     lot_ref_input.send_keys(current_lot_ref)
                     print(f"         ✓ Référence lot: {current_lot_ref}")
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                 except Exception as e:
                     print(f"         ❌ Erreur saisie référence lot: {e}")
                     return False
@@ -10217,7 +10245,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                     except:
                         driver.execute_script("arguments[0].click();", ok_btn)
                         print(f"         ✓ Bouton 'OK' cliqué (via JavaScript)")
-                    time.sleep(3)
+                    hp.sleep(3)
                 except Exception as e:
                     print(f"         ❌ Erreur clic 'OK': {e}")
                     return False
@@ -10372,7 +10400,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                     except:
                         driver.execute_script("arguments[0].click();", confirmer_btn)
                         print(f"         ✓ Bouton 'Confirmer' cliqué (via JavaScript) pour {lot_label}")
-                    time.sleep(2)
+                    hp.sleep(2)
                 except Exception as e:
                     print(f"         ❌ Erreur confirmation préapurement: {e}")
                     return False
@@ -10392,7 +10420,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 )
                 moyen_transport_tab.click()
                 print("      ✓ Retour à 'Moyen de transport'")
-                time.sleep(2)
+                hp.sleep(2)
             except Exception as e:
                 print(f"      ❌ Erreur retour Moyen de transport: {e}")
                 return False
@@ -10413,10 +10441,10 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             print("      ⏳ Attente de la fin de la sauvegarde...")
             if wait_for_ui_blocker_disappear(driver, timeout=10):
                 print("      ✓ Sauvegarde terminée (blocker disparu)")
-                time.sleep(2)  # Pause supplémentaire pour stabilité
+                hp.sleep(2)  # Pause supplémentaire pour stabilité
             else:
                 print("      ⚠️  Timeout blocker - continuons quand même")
-                time.sleep(5)  # Fallback plus long
+                hp.sleep(5)  # Fallback plus long
             
             # ==================================================================
             # VÉRIFIER SI LA SAUVEGARDE A RÉUSSI
@@ -10551,7 +10579,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 driver.execute_script("arguments[0].click();", documents_tab)
                 print("      ✓ Onglet 'Documents' cliqué (via JavaScript)")
             
-            time.sleep(2)
+            hp.sleep(2)
         except Exception as e:
             print(f"      ❌ Erreur navigation vers 'Documents': {e}")
             return False
@@ -10566,7 +10594,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         
         # Attendre que le blocker UI disparaisse avant de commencer
         wait_for_ui_blocker_disappear(driver, timeout=10)
-        time.sleep(0.5)
+        hp.sleep(0.5)
         
         dropdown_opened = False
         max_attempts = 3
@@ -10575,7 +10603,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             try:
                 if attempt > 1:
                     print(f"         🔄 Tentative {attempt}/{max_attempts}...")
-                    time.sleep(2)
+                    hp.sleep(2)
                     wait_for_ui_blocker_disappear(driver, timeout=5)
                 
                 # Méthode 1: Utiliser le trigger CSS
@@ -10590,13 +10618,13 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         open_panel = driver.find_element(By.CSS_SELECTOR, "div#mainTab\\:form7\\:comp1_panel[style*='display: block']")
                         print(f"         ℹ️  Dropdown déjà ouvert, fermeture...")
                         driver.execute_script("arguments[0].style.display = 'none';", open_panel)
-                        time.sleep(1)
+                        hp.sleep(1)
                     except:
                         pass
                     
                     # Scroll et focus sur le conteneur
                     driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", doc_type_container)
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     
                     # Attendre que le blocker disparaisse
                     wait_for_ui_blocker_disappear(driver, timeout=5)
@@ -10615,7 +10643,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         driver.execute_script("arguments[0].click();", doc_type_trigger)
                         print(f"         ✓ Dropdown ouvert (méthode JavaScript, tentative {attempt})")
                     
-                    time.sleep(1.5)
+                    hp.sleep(1.5)
                     
                     # Vérifier si le dropdown s'est ouvert
                     dropdown_panel = driver.find_element(By.CSS_SELECTOR, "div#mainTab\\:form7\\:comp1_panel[style*='display: block']")
@@ -10631,7 +10659,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         doc_type_container = driver.find_element(By.ID, "mainTab:form7:comp1")
                         doc_type_trigger = doc_type_container.find_element(By.CSS_SELECTOR, "div.ui-selectonemenu-trigger")
                         driver.execute_script("arguments[0].click();", doc_type_trigger)
-                        time.sleep(1.5)
+                        hp.sleep(1.5)
                         
                         # Vérifier ouverture
                         dropdown_panel = driver.find_element(By.CSS_SELECTOR, "div#mainTab\\:form7\\:comp1_panel[style*='display: block']")
@@ -10645,7 +10673,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         try:
                             doc_type_label = driver.find_element(By.ID, "mainTab:form7:comp1_label")
                             driver.execute_script("arguments[0].click();", doc_type_label)
-                            time.sleep(1.5)
+                            hp.sleep(1.5)
                             
                             # Vérifier ouverture
                             dropdown_panel = driver.find_element(By.CSS_SELECTOR, "div#mainTab\\:form7\\:comp1_panel[style*='display: block']")
@@ -10673,7 +10701,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             try:
                 if option_attempt > 1:
                     print(f"         🔄 Tentative sélection option {option_attempt}/{max_option_attempts}...")
-                    time.sleep(1)
+                    hp.sleep(1)
                     # Réouvrir le dropdown si nécessaire
                     try:
                         dropdown_panel = driver.find_element(By.CSS_SELECTOR, "div#mainTab\\:form7\\:comp1_panel[style*='display: block']")
@@ -10681,7 +10709,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         # Réouvrir
                         doc_type_trigger = driver.find_element(By.CSS_SELECTOR, "div#mainTab\\:form7\\:comp1 div.ui-selectonemenu-trigger")
                         driver.execute_script("arguments[0].click();", doc_type_trigger)
-                        time.sleep(1.5)
+                        hp.sleep(1.5)
                 
                 # Attendre que le blocker disparaisse
                 wait_for_ui_blocker_disappear(driver, timeout=5)
@@ -10693,7 +10721,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 
                 # Scroll into view
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", doc_type_option)
-                time.sleep(0.3)
+                hp.sleep(0.3)
                 
                 # Essayer clic normal puis JavaScript
                 try:
@@ -10723,7 +10751,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         # Attendre que le blocker AJAX disparaisse après sélection du type
         print("         ⏳ Attente mise à jour formulaire...")
         wait_for_ui_blocker_disappear(driver, timeout=10)
-        time.sleep(1)
+        hp.sleep(1)
         
         # 7.1.2: Entrer la référence "LTA"
         print("      2️⃣ Saisie de la référence 'LTA'...")
@@ -10736,7 +10764,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             try:
                 if attempt > 1:
                     print(f"      🔄 Tentative {attempt}/{max_ref_attempts}...")
-                    time.sleep(1)
+                    hp.sleep(1)
                 
                 # Re-localiser l'input à chaque tentative (éviter stale element)
                 ref_input = wait.until(
@@ -10748,14 +10776,14 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 
                 # Clear et saisie
                 ref_input.clear()
-                time.sleep(0.3)
+                hp.sleep(0.3)
                 ref_input.send_keys("LTA")
                 
                 # Vérifier que la valeur a été saisie
                 if ref_input.get_attribute('value') == "LTA":
                     print("         ✓ Référence: LTA")
                     ref_input_success = True
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     break
                 else:
                     print(f"         ⚠️  Valeur non enregistrée (tentative {attempt})")
@@ -10770,12 +10798,12 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                             EC.presence_of_element_located((By.XPATH, "//input[contains(@id, 'mainTab:form7:j_id') and @type='text' and @maxlength='10' and not(@disabled)]"))
                         )
                         ref_input_alt.clear()
-                        time.sleep(0.3)
+                        hp.sleep(0.3)
                         ref_input_alt.send_keys("LTA")
                         if ref_input_alt.get_attribute('value') == "LTA":
                             print("         ✓ Référence: LTA (méthode alternative)")
                             ref_input_success = True
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                         else:
                             print("         ⚠️  Valeur non enregistrée (méthode alternative)")
                     except Exception as e2:
@@ -10793,7 +10821,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 EC.element_to_be_clickable((By.CSS_SELECTOR, "button.ui-datepicker-trigger"))
             )
             date_picker_btn.click()
-            time.sleep(1)
+            hp.sleep(1)
             
             # Sélectionner la date actuelle (ui-datepicker-today)
             today_cell = wait.until(
@@ -10801,7 +10829,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             )
             today_cell.click()
             print("         ✓ Date actuelle sélectionnée")
-            time.sleep(0.5)
+            hp.sleep(0.5)
         except Exception as e:
             print(f"      ❌ Erreur sélection date: {e}")
             return False
@@ -10835,7 +10863,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             # Stabilisation UI avant le 2e upload
             print("         ⏳ Stabilisation UI...")
             wait_for_ui_blocker_disappear(driver, timeout=5)
-            time.sleep(2)
+            hp.sleep(2)
             print("         ✓ Upload LTA traité, préparation pour le document MN...")
             
         except Exception as e:
@@ -10862,7 +10890,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         
         # 7.2.0: Attendre que l'UI soit complètement prête après le premier upload
         print(f"      ⏳ Attente stabilisation complète UI...")
-        time.sleep(3)  # Pause supplémentaire pour permettre à l'UI de se réinitialiser
+        hp.sleep(3)  # Pause supplémentaire pour permettre à l'UI de se réinitialiser
         
         # Fermer tout dropdown qui pourrait être resté ouvert
         try:
@@ -10870,7 +10898,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             if open_panels:
                 print("         🔄 Fermeture dropdown résiduel...")
                 driver.execute_script("arguments[0].style.display = 'none';", open_panels[0])
-                time.sleep(0.5)
+                hp.sleep(0.5)
         except:
             pass
         
@@ -10884,7 +10912,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             try:
                 if attempt > 1:
                     print(f"         🔄 Tentative {attempt}/{max_attempts}...")
-                    time.sleep(2)
+                    hp.sleep(2)
                 
                 # Méthode 1: Utiliser le trigger CSS
                 try:
@@ -10898,20 +10926,20 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         open_panel = driver.find_element(By.CSS_SELECTOR, "div#mainTab\\:form7\\:comp1_panel[style*='display: block']")
                         print(f"         ℹ️  Dropdown déjà ouvert, fermeture...")
                         driver.execute_script("arguments[0].style.display = 'none';", open_panel)
-                        time.sleep(1)
+                        hp.sleep(1)
                     except:
                         pass
                     
                     # Scroll et focus sur le conteneur
                     driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", doc_type_container)
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     
                     # Chercher le trigger
                     doc_type_trigger = doc_type_container.find_element(By.CSS_SELECTOR, "div.ui-selectonemenu-trigger")
                     
                     # Essayer click standard
                     doc_type_trigger.click()
-                    time.sleep(1.5)
+                    hp.sleep(1.5)
                     
                     # Vérifier si le dropdown s'est ouvert
                     dropdown_panel = driver.find_element(By.CSS_SELECTOR, "div#mainTab\\:form7\\:comp1_panel[style*='display: block']")
@@ -10927,7 +10955,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         doc_type_container = driver.find_element(By.ID, "mainTab:form7:comp1")
                         doc_type_trigger = doc_type_container.find_element(By.CSS_SELECTOR, "div.ui-selectonemenu-trigger")
                         driver.execute_script("arguments[0].click();", doc_type_trigger)
-                        time.sleep(1.5)
+                        hp.sleep(1.5)
                         
                         # Vérifier ouverture
                         dropdown_panel = driver.find_element(By.CSS_SELECTOR, "div#mainTab\\:form7\\:comp1_panel[style*='display: block']")
@@ -10941,7 +10969,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         try:
                             doc_type_label = driver.find_element(By.ID, "mainTab:form7:comp1_label")
                             doc_type_label.click()
-                            time.sleep(1.5)
+                            hp.sleep(1.5)
                             
                             # Vérifier ouverture
                             dropdown_panel = driver.find_element(By.CSS_SELECTOR, "div#mainTab\\:form7\\:comp1_panel[style*='display: block']")
@@ -10973,7 +11001,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             print("         ⏳ Attente mise à jour formulaire...")
             if wait_for_ui_blocker_disappear(driver, timeout=5):
                 print("         ✓ Formulaire mis à jour")
-            time.sleep(1)
+            hp.sleep(1)
         except Exception as e:
             print(f"      ❌ Erreur sélection option FACTURE: {e}")
             return False
@@ -10989,7 +11017,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             try:
                 if attempt > 1:
                     print(f"      🔄 Tentative {attempt}/{max_ref_attempts}...")
-                    time.sleep(1)
+                    hp.sleep(1)
                 
                 # Re-localiser l'input à chaque tentative (éviter stale element)
                 ref_input = wait.until(
@@ -11001,14 +11029,14 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 
                 # Clear et saisie
                 ref_input.clear()
-                time.sleep(0.3)
+                hp.sleep(0.3)
                 ref_input.send_keys(mn_reference)
                 
                 # Vérifier que la valeur a été saisie
                 if ref_input.get_attribute('value') == mn_reference:
                     print(f"         ✓ Référence: {mn_reference}")
                     ref_input_success = True
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     break
                 else:
                     print(f"         ⚠️  Valeur non enregistrée (tentative {attempt})")
@@ -11023,12 +11051,12 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                             EC.presence_of_element_located((By.XPATH, "//input[contains(@id, 'mainTab:form7:j_id') and @type='text' and @maxlength='10' and not(@disabled)]"))
                         )
                         ref_input_alt.clear()
-                        time.sleep(0.3)
+                        hp.sleep(0.3)
                         ref_input_alt.send_keys(mn_reference)
                         if ref_input_alt.get_attribute('value') == mn_reference:
                             print(f"         ✓ Référence: {mn_reference} (méthode alternative)")
                             ref_input_success = True
-                            time.sleep(0.5)
+                            hp.sleep(0.5)
                         else:
                             print(f"         ⚠️  Valeur non enregistrée (méthode alternative)")
                     except Exception as e2:
@@ -11045,14 +11073,14 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 EC.element_to_be_clickable((By.CSS_SELECTOR, "button.ui-datepicker-trigger"))
             )
             date_picker_btn.click()
-            time.sleep(1)
+            hp.sleep(1)
             
             today_cell = wait.until(
                 EC.element_to_be_clickable((By.CSS_SELECTOR, "td.ui-datepicker-today a"))
             )
             today_cell.click()
             print("         ✓ Date actuelle sélectionnée")
-            time.sleep(0.5)
+            hp.sleep(0.5)
         except Exception as e:
             print(f"      ❌ Erreur sélection date: {e}")
             return False
@@ -11100,7 +11128,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         
         # Attendre que le UI blocker disparaisse
         wait_for_ui_blocker_disappear(driver, timeout=10)
-        time.sleep(0.5)
+        hp.sleep(0.5)
         
         # Essayer plusieurs méthodes pour garantir qu'on est sur l'onglet Entête
         entete_navigation_success = False
@@ -11109,7 +11137,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             try:
                 if attempt > 1:
                     print(f"      🔄 Tentative {attempt}/3...")
-                    time.sleep(1)
+                    hp.sleep(1)
                     wait_for_ui_blocker_disappear(driver, timeout=5)
                 
                 # Vérifier d'abord si l'onglet est déjà actif
@@ -11136,7 +11164,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                     
                     # Scroll into view
                     driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", entete_tab)
-                    time.sleep(0.5)
+                    hp.sleep(0.5)
                     
                     # Attendre que le blocker disparaisse avant de cliquer
                     wait_for_ui_blocker_disappear(driver, timeout=5)
@@ -11150,7 +11178,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         print(f"      ⚠️  Clic normal échoué, utilisation JavaScript: {click_err}")
                         driver.execute_script("arguments[0].click();", entete_tab)
                     
-                    time.sleep(2)
+                    hp.sleep(2)
                     
                     # Attendre que le blocker disparaisse après le clic
                     wait_for_ui_blocker_disappear(driver, timeout=5)
@@ -11190,7 +11218,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                                 tab.click();
                             }
                         """)
-                        time.sleep(2)
+                        hp.sleep(2)
                         wait_for_ui_blocker_disappear(driver, timeout=5)
                         # Vérifier si ça a marché
                         entete_panel = driver.find_element(By.ID, "mainTab:tab0")
@@ -11214,9 +11242,9 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         tab.click();
                     }
                 """)
-                time.sleep(3)  # Attendre plus longtemps
+                hp.sleep(3)  # Attendre plus longtemps
                 wait_for_ui_blocker_disappear(driver, timeout=10)
-                time.sleep(1)
+                hp.sleep(1)
                 
                 # Vérification STRICTE: onglet actif ET panneau visible
                 try:
@@ -11249,14 +11277,14 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 print("      ⚠️  Panneau Entête non visible, tentative de navigation...")
                 entete_tab = driver.find_element(By.CSS_SELECTOR, "a[href='#mainTab:tab0']")
                 driver.execute_script("arguments[0].click();", entete_tab)
-                time.sleep(2)
+                hp.sleep(2)
                 wait_for_ui_blocker_disappear(driver, timeout=5)
         except:
             print("      ⚠️  Impossible de vérifier l'onglet Entête, continuation...")
         
         # Attendre que le blocker UI disparaisse avant de cliquer
         wait_for_ui_blocker_disappear(driver, timeout=10)
-        time.sleep(0.5)
+        hp.sleep(0.5)
         
         # Tentative avec retry pour cliquer sur VALIDER
         valider_clicked = False
@@ -11264,7 +11292,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             try:
                 if valider_attempt > 1:
                     print(f"      🔄 Tentative clic VALIDER {valider_attempt}/3...")
-                    time.sleep(1)
+                    hp.sleep(1)
                     wait_for_ui_blocker_disappear(driver, timeout=5)
                 
                 # Chercher le bouton VALIDER
@@ -11274,7 +11302,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 
                 # Scroll into view
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'smooth'});", valider_btn)
-                time.sleep(0.3)
+                hp.sleep(0.3)
                 
                 # Attendre que le blocker disparaisse
                 wait_for_ui_blocker_disappear(driver, timeout=5)
@@ -11290,9 +11318,9 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                     print(f"      ✓ Bouton 'VALIDER' cliqué via JavaScript (tentative {valider_attempt})")
                 
                 # Attendre que le blocker apparaisse puis disparaisse (indique que le traitement est en cours)
-                time.sleep(1)
+                hp.sleep(1)
                 wait_for_ui_blocker_disappear(driver, timeout=10)
-                time.sleep(1)
+                hp.sleep(1)
                 
                 valider_clicked = True
                 break
@@ -11312,7 +11340,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         
         # Vérifier si le clic VALIDER a produit des changements (messages d'erreur, etc.)
         print("      🔍 Vérification de la réponse après clic VALIDER...")
-        time.sleep(1)
+        hp.sleep(1)
         try:
             # Chercher des messages d'erreur qui indiquent que la validation a été traitée
             error_messages = driver.find_elements(By.CSS_SELECTOR, "div.ui-messages-error, span.ui-messages-error-detail")
@@ -11354,9 +11382,9 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             try:
                 entete_tab = driver.find_element(By.CSS_SELECTOR, "a[href='#mainTab:tab0']")
                 driver.execute_script("arguments[0].click();", entete_tab)
-                time.sleep(3)  # Attendre plus longtemps
+                hp.sleep(3)  # Attendre plus longtemps
                 wait_for_ui_blocker_disappear(driver, timeout=10)
-                time.sleep(1)
+                hp.sleep(1)
                 
                 # Vérifier à nouveau
                 active_tab = driver.find_element(By.CSS_SELECTOR, "li.ui-tabs-selected.ui-state-active a")
@@ -11379,7 +11407,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         
         # Attendre que le blocker UI disparaisse
         wait_for_ui_blocker_disappear(driver, timeout=10)
-        time.sleep(1)
+        hp.sleep(1)
         
         # Attendre que le champ soit révélé après le clic VALIDER (peut prendre du temps)
         print("      ⏳ Attente du champ Commerce électronique...")
@@ -11395,7 +11423,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 if not commerce_table.is_displayed():
                     if wait_attempt < max_wait_attempts - 1:
                         print(f"      ⏳ Tableau trouvé mais non visible (tentative {wait_attempt + 1}/{max_wait_attempts})...")
-                        time.sleep(1)
+                        hp.sleep(1)
                         continue
                 
                 # Vérifier que le tableau contient des radios
@@ -11406,7 +11434,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 else:
                     if wait_attempt < max_wait_attempts - 1:
                         print(f"      ⏳ Tableau trouvé mais radios non prêts ({len(radios)} radios, tentative {wait_attempt + 1}/{max_wait_attempts})")
-                        time.sleep(1)
+                        hp.sleep(1)
                     else:
                         print(f"      ⚠️  Tableau trouvé mais seulement {len(radios)} radio(s) disponibles")
             except Exception as find_err:
@@ -11421,7 +11449,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                             print(f"      ⏳ Champ non encore révélé (tentative {wait_attempt + 1}/{max_wait_attempts})...")
                     except:
                         print(f"      ⏳ Champ non encore révélé (tentative {wait_attempt + 1}/{max_wait_attempts})...")
-                    time.sleep(1)
+                    hp.sleep(1)
                 else:
                     print(f"      ❌ Champ Commerce électronique introuvable après {max_wait_attempts} tentatives")
                     print(f"      ⚠️  Dernière erreur: {find_err}")
@@ -11483,7 +11511,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             print("      ❌ Tableau Commerce électronique non trouvé")
             return False
         
-        time.sleep(1)  # Délai supplémentaire pour stabilité
+        hp.sleep(1)  # Délai supplémentaire pour stabilité
         
         # Tentative avec retry pour cocher le radio "Oui"
         max_retries = 5
@@ -11496,7 +11524,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                     radio_box = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "table#mainTab\\:form0\\:commerceElectronique div.ui-radiobutton-box")))
                     radio_box.click()
                     print("      ✓ Radio 'Commerce électronique - Oui' coché (méthode click)")
-                    time.sleep(1)
+                    hp.sleep(1)
                     break  # Succès, sortir de la boucle
                 else:
                     raise Exception(f"Aucun radio button trouvé (nombre: {len(commerce_elec_radios)})")
@@ -11504,7 +11532,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             except Exception as click_err:
                 if attempt < max_retries - 1:
                     print(f"      ⏳ Tentative {attempt + 1}/{max_retries} échouée: {str(click_err)[:80]}")
-                    time.sleep(1)
+                    hp.sleep(1)
                 else:
                     # Dernière tentative avec JavaScript
                     print(f"      ⚠️  Méthode click échouée, utilisation de JavaScript...")
@@ -11550,7 +11578,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         """
                         result = driver.execute_script(js_code)
                         print(f"      ✓ Radio coché via JavaScript ({result})")
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                         break  # Succès avec JavaScript, sortir de la boucle
                     except Exception as js_error:
                         print(f"      ❌ Impossible de cocher Commerce électronique (toutes méthodes échouées): {js_error}")
@@ -11579,7 +11607,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 print("      ⚠️  Timeout blocker validation - continuons")
             
             # Pause supplémentaire pour stabilité
-            time.sleep(3)
+            hp.sleep(3)
             
             # ==================================================================
             # VÉRIFICATION DES MESSAGES DE VALIDATION (SUCCÈS OU ERREUR)
@@ -11726,7 +11754,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 for extract_attempt in range(3):
                     try:
                         if extract_attempt > 0:
-                            time.sleep(1)
+                            hp.sleep(1)
                         
                         # Re-find reference table on each attempt to avoid stale element
                         reference_table = driver.find_element(By.ID, "mainTab:form0:j_id_3p_d")
@@ -11840,13 +11868,13 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 
                 # Retourner à l'accueil pour continuer avec le prochain DUM
                 try:
-                    time.sleep(2)
+                    hp.sleep(2)
                     accueil_btn = wait.until(EC.element_to_be_clickable((By.ID, "quitter")))
                     try:
                         accueil_btn.click()
                     except:
                         driver.execute_script("arguments[0].click();", accueil_btn)
-                    time.sleep(3)
+                    hp.sleep(3)
                     driver.switch_to.default_content()
                     print("      ✓ Retour à l'accueil réussi")
                 except:
@@ -11887,10 +11915,10 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             try:
                 if extract_attempt > 0:
                     print(f"      🔄 Tentative extraction {extract_attempt + 1}/3...")
-                    time.sleep(1)
+                    hp.sleep(1)
                 
                 # Attendre que la page soit stable
-                time.sleep(2)
+                hp.sleep(2)
                 wait_for_ui_blocker_disappear(driver, timeout=5)
                 
                 # Re-find the reference table on each attempt to avoid stale element
@@ -11963,7 +11991,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         try:
             # Attendre que la page soit complètement stable après validation
             print("      ⏳ Attente stabilisation page...")
-            time.sleep(3)
+            hp.sleep(3)
             
             # Attendre que le blocker soit complètement disparu
             if wait_for_ui_blocker_disappear(driver, timeout=10):
@@ -11972,7 +12000,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 print("      ⚠️  Timeout blocker - continuons")
             
             # Pause supplémentaire avant de cliquer sur Accueil
-            time.sleep(2)
+            hp.sleep(2)
             
             # Cliquer sur le bouton "Accueil" (id="quitter")
             accueil_btn = wait.until(
@@ -11995,7 +12023,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 print("      ⚠️  Timeout blocker navigation")
             
             # Attendre le retour à la page d'accueil
-            time.sleep(3)
+            hp.sleep(3)
             
             # IMPORTANT: Sortir de l'iframe pour revenir au contexte principal
             driver.switch_to.default_content()
@@ -12028,7 +12056,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             
             # 2. Rafraîchir la page pour revenir à l'accueil
             driver.get(driver.current_url.split('#')[0])
-            time.sleep(3)
+            hp.sleep(3)
             print("      ✓ Page rafraîchie, retour à l'état initial")
             
         except Exception as cleanup_err:
@@ -12036,7 +12064,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             # Dernière tentative: recharger complètement la page d'accueil
             try:
                 driver.get("https://badr.douane.gov.ma:40444/badr/")
-                time.sleep(3)
+                hp.sleep(3)
                 print("      ✓ Rechargement complet de la page d'accueil")
             except:
                 pass
@@ -12097,7 +12125,7 @@ def process_lta_folder(driver, lta_folder_path, lta_name):
                     except:
                         pass
                     return_to_home_after_error(driver)
-                    time.sleep(3)
+                    hp.backoff_pause(ed_attempt, "ED")
                 ed_result = create_etat_depotage(driver, lta_folder_path, shipper_data)
                 if ed_result is True:
                     ed_success = True
@@ -12124,7 +12152,7 @@ def process_lta_folder(driver, lta_folder_path, lta_name):
                 wait = WebDriverWait(driver, 10)
                 
                 # Attendre un peu pour que la page soit stable
-                time.sleep(2)
+                hp.sleep(2)
                 
                 # Cliquer sur le bouton "Accueil" (id="quitter")
                 accueil_btn = wait.until(
@@ -12140,7 +12168,7 @@ def process_lta_folder(driver, lta_folder_path, lta_name):
                     print("      ✓ Bouton 'Accueil' cliqué (via JavaScript)")
                 
                 # Attendre le retour à la page d'accueil
-                time.sleep(3)
+                hp.sleep(3)
                 
                 # IMPORTANT: Sortir de l'iframe pour revenir au contexte principal
                 driver.switch_to.default_content()
@@ -12160,7 +12188,7 @@ def process_lta_folder(driver, lta_folder_path, lta_name):
                     
                     driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
                     print("      ✓ Navigation vers l'accueil réussie (URL directe)")
-                    time.sleep(3)  # Attendre le chargement de la page
+                    hp.sleep(3)  # Attendre le chargement de la page
                 except Exception as e2:
                     print(f"      ❌ Erreur navigation directe: {e2}")
                     # Essayer quand même de sortir de l'iframe
@@ -12262,11 +12290,11 @@ def create_declaration(driver):
                 EC.element_to_be_clickable((By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]//a[contains(text(), 'DEDOUANEMENT')]"))
             )
             driver.execute_script("arguments[0].scrollIntoView(true);", dedouanement_link)
-            time.sleep(0.5)
+            hp.sleep(0.5)
             dedouanement_link.click()
             print("✓ Menu 'DEDOUANEMENT' cliqué!")
             dedouanement_clicked = True
-            time.sleep(2)  # Attendre l'animation du menu
+            hp.sleep(2)  # Attendre l'animation du menu
         except Exception as e:
             print(f"   ❌ Méthode 1 échouée: {e}")
         
@@ -12278,11 +12306,11 @@ def create_declaration(driver):
                     EC.element_to_be_clickable((By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header') and contains(., 'DEDOUANEMENT')]"))
                 )
                 driver.execute_script("arguments[0].scrollIntoView(true);", dedouanement_h3)
-                time.sleep(0.5)
+                hp.sleep(0.5)
                 dedouanement_h3.click()
                 print("✓ Menu 'DEDOUANEMENT' cliqué (h3)!")
                 dedouanement_clicked = True
-                time.sleep(2)
+                hp.sleep(2)
             except Exception as e:
                 print(f"   ❌ Méthode 2 échouée: {e}")
         
@@ -12297,11 +12325,11 @@ def create_declaration(driver):
                     print(f"   - h3 text: '{h3_text}'")
                     if "DEDOUANEMENT" in h3_text or "DÉDOUANEMENT" in h3_text:
                         driver.execute_script("arguments[0].scrollIntoView(true);", h3)
-                        time.sleep(0.5)
+                        hp.sleep(0.5)
                         h3.click()
                         print("✓ Menu 'DEDOUANEMENT' trouvé et cliqué!")
                         dedouanement_clicked = True
-                        time.sleep(2)
+                        hp.sleep(2)
                         break
             except Exception as e:
                 print(f"   ❌ Méthode 3 échouée: {e}")
@@ -12345,13 +12373,13 @@ def create_declaration(driver):
         
         # Cliquer sur le lien trouvé
         driver.execute_script("arguments[0].scrollIntoView(true);", create_link)
-        time.sleep(0.5)
+        hp.sleep(0.5)
         create_link.click()
         print("✓ Lien 'Créer une déclaration' cliqué!")
         
         # Attendre le chargement complet de la nouvelle page/formulaire
         print("   ⏳ Attente du chargement du formulaire...")
-        time.sleep(5)  # Augmenté à 5 secondes
+        hp.sleep(5)  # Augmenté à 5 secondes
         
         print("\n✅ Formulaire 'Créer une déclaration' ouvert!")
         
@@ -12369,7 +12397,7 @@ def create_declaration(driver):
             print("   ✓ Basculé vers l'iframe")
             
             # Attendre un peu pour que le contenu de l'iframe se charge
-            time.sleep(2)
+            hp.sleep(2)
         except Exception as e:
             print(f"   ❌ Erreur lors du basculement vers l'iframe: {e}")
             print("   ⚠️  Tentative sans iframe...")
@@ -12407,7 +12435,7 @@ def create_declaration(driver):
         bureau_input.clear()
         bureau_input.send_keys("301")
         print("✓ Valeur '301' saisie dans Bureau")
-        time.sleep(2)  # Attendre les suggestions
+        hp.sleep(2)  # Attendre les suggestions
         
         # Cliquer sur la suggestion
         print("   Clic sur la suggestion Bureau...")
@@ -12416,7 +12444,7 @@ def create_declaration(driver):
         )
         bureau_suggestion.click()
         print("✓ Bureau sélectionné")
-        time.sleep(1)
+        hp.sleep(1)
         
         # ÉTAPE 3: Remplir le deuxième autocomplete (Régime: 010)
         print("\n🔍 Recherche du champ Régime...")
@@ -12430,7 +12458,7 @@ def create_declaration(driver):
         regime_input.clear()
         regime_input.send_keys("010")
         print("✓ Valeur '010' saisie dans Régime")
-        time.sleep(2)  # Attendre les suggestions
+        hp.sleep(2)  # Attendre les suggestions
         
         # Cliquer sur la suggestion avec retry et fallback JavaScript
         print("   Clic sur la suggestion Régime...")
@@ -12440,7 +12468,7 @@ def create_declaration(driver):
             try:
                 if attempt > 0:
                     print(f"      🔄 Tentative {attempt + 1}/3 pour sélectionner Régime...")
-                    time.sleep(1)
+                    hp.sleep(1)
                 
                 regime_suggestion = wait.until(
                     EC.element_to_be_clickable((By.CSS_SELECTOR, "li.ui-autocomplete-item[data-item-value*='010']"))
@@ -12479,7 +12507,7 @@ def create_declaration(driver):
         if not regime_selected:
             print("      ⚠️  Impossible de sélectionner Régime, continuation avec valeur saisie...")
         
-        time.sleep(1)
+        hp.sleep(1)
         
         # ÉTAPE 4: Cocher le PREMIER radio button (Création sur formulaire vierge)
         print("\n☑️  Vérification du radio button 'Formulaire vierge'...")
@@ -12500,7 +12528,7 @@ def create_declaration(driver):
         except:
             print("⚠️  Radio 'Formulaire vierge' - utilisation valeur par défaut")
         
-        time.sleep(1)
+        hp.sleep(1)
         
         # ÉTAPE 5: Sélectionner "Normale" dans le select
         print("\n📋 Sélection de 'Normale' dans la catégorie...")
@@ -12509,7 +12537,7 @@ def create_declaration(driver):
             EC.element_to_be_clickable((By.CSS_SELECTOR, "div.ui-selectonemenu-trigger"))
         )
         select_trigger.click()
-        time.sleep(1)
+        hp.sleep(1)
         
         # Cliquer sur l'option "Normale"
         normale_option = wait.until(
@@ -12517,13 +12545,13 @@ def create_declaration(driver):
         )
         normale_option.click()
         print("✓ 'Normale' sélectionné")
-        time.sleep(1)
+        hp.sleep(1)
         
         # ÉTAPE 6: Cocher le DEUXIÈME radio button (Déclaration existante)
         print("\n☑️  Clic sur le radio 'Déclaration existante'...")
         try:
             # Méthode directe: chercher tous les div.ui-radiobutton-box et prendre le 2ème
-            time.sleep(1)
+            hp.sleep(1)
             all_radios = driver.find_elements(By.CSS_SELECTOR, "div.ui-radiobutton-box")
             if len(all_radios) >= 2:
                 all_radios[1].click()  # Le deuxième = Déclaration existante
@@ -12534,7 +12562,7 @@ def create_declaration(driver):
         except Exception as e:
             print(f"❌ Impossible de cocher le radio 'Déclaration existante': {e}")
         
-        time.sleep(1)
+        hp.sleep(1)
         
         # ÉTAPE 7: Remplir les champs de référence
         print("\n📝 Remplissage des champs de référence...")
@@ -12570,7 +12598,7 @@ def create_declaration(driver):
         cle_ref.send_keys("V")
         print("   ✓ Clé: V")
         
-        time.sleep(1)
+        hp.sleep(1)
         
         # ÉTAPE 7.5: Cocher la checkbox "Déclaration enregistrée"
         print("\n☑️  Clic sur 'Déclaration enregistrée'...")
@@ -12593,7 +12621,7 @@ def create_declaration(driver):
             except Exception as e2:
                 print(f"❌ Impossible de cocher 'Déclaration enregistrée': {e2}")
         
-        time.sleep(1)
+        hp.sleep(1)
         
         # ÉTAPE 8: Cliquer sur Confirmer
         print("\n✅ Clic sur 'Confirmer'...")
@@ -12602,7 +12630,7 @@ def create_declaration(driver):
         )
         confirmer_btn.click()
         print("✓ Bouton Confirmer cliqué")
-        time.sleep(3)
+        hp.sleep(3)
         
         print("\n✅ Déclaration créée avec succès !")
         print("⏸️  Vérifiez le screenshot 'badr_screenshot_after_confirmation_*.png'")
@@ -12908,6 +12936,7 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
 
             # Process each partial
             all_success = True
+            partial_ed_started = False  # pause entre éléments avant chaque partiel sauf le 1er
             for partial in partial_config['partials']:
                 partial_num = partial['partial_number']
                 
@@ -12940,6 +12969,11 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
                     print(f"   ℹ️  ED déjà créé lors d'une exécution précédente — non recréé")
                     continue
 
+                if partial_ed_started:
+                    hp.between_items_pause(f"partiel {partial_num}")
+                    ensure_badr_session(driver)
+                partial_ed_started = True
+
                 print(f"\n{'='*70}")
                 print(f"📦 TRAITEMENT PARTIEL {partial_num}/{len(partial_config['partials'])}")
                 print(f"{'='*70}")
@@ -12963,6 +12997,7 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
                         print(f"\n{'='*70}")
                         print(f"🔁 NOUVELLE TENTATIVE PARTIEL {partial_num} ({attempt}/{MAX_PARTIAL_ED_ATTEMPTS})")
                         print(f"{'='*70}")
+                        hp.backoff_pause(attempt - 1, f"partiel {partial_num}")
                         recover_browser_to_home(driver)
                         # Checkpoint relu sur disque: si l'ED a quand même été validé, ne pas le refaire
                         fresh_partial = find_partial_by_number(get_lta_partial_info(parent_dir, lta_name) or {}, partial_num)
@@ -13014,7 +13049,7 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
                     
                     driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
                     print("      ✓ Navigation directe vers l'accueil")
-                    time.sleep(3)
+                    hp.sleep(3)
                     print("      ✓ Retour à l'accueil réussi")
                 except Exception as e:
                     print(f"      ❌ Erreur retour accueil: {e}")
@@ -13092,7 +13127,7 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
                 except:
                     pass
                 return_to_home_after_error(driver)
-                time.sleep(3)
+                hp.backoff_pause(ed_attempt, "ED")
             ed_result = create_etat_depotage(driver, lta_folder_path, shipper_data)
             if ed_result is True:
                 ed_success = True
@@ -13121,7 +13156,7 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
             
             driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
             print("      ✓ Navigation directe vers l'accueil")
-            time.sleep(3)
+            hp.sleep(3)
             print("      ✓ Retour à l'accueil réussi")
             
         except Exception as e:
@@ -13212,7 +13247,7 @@ def process_lta_folder_dum_only(driver, lta_folder_path, lta_name):
                 print(f"\n{'='*70}")
                 print(f"🔄 REPRISE PASSE {lta_pass + 1}/{MAX_LTA_PASSES} — DUMs Selenium en échec: {lta_name}")
                 print(f"{'='*70}")
-                time.sleep(5)
+                hp.backoff_pause(lta_pass, f"passe {lta_pass + 1}")
 
             # Resolve generated_excel path fresh each pass (may have been created in a prior pass)
             _gen_excel_files = glob.glob(os.path.join(lta_folder_path, "generated_excel*.xlsx"))
@@ -13258,6 +13293,9 @@ def process_lta_folder_dum_only(driver, lta_folder_path, lta_name):
                         continue  # silently — already pre-announced
                     # "error" or None → process / retry this DUM
 
+                hp.between_items_pause(f"DUM {i}")
+                ensure_badr_session(driver)
+
                 print(f"\n{'='*70}")
                 print(f"{'🔄 RETRY ' if lta_pass > 0 else ''}DUM {i}/{len(dum_list)}: {dum_data.get('sheet_name')}")
                 print(f"{'='*70}")
@@ -13299,8 +13337,8 @@ def process_lta_folder_dum_only(driver, lta_folder_path, lta_name):
                             # Return to home before retry
                             return_to_home_after_error(driver)
 
-                            # Wait a bit before retry
-                            time.sleep(3)
+                            # Attente exponentielle avant de retenter (30 s, 2 min, 5 min)
+                            hp.backoff_pause(dum_retry_count, f"DUM {i}")
                             continue  # Retry the DUM
 
                         else:
@@ -13348,7 +13386,7 @@ def process_lta_folder_dum_only(driver, lta_folder_path, lta_name):
                 break  # No Selenium failures remain — done
 
             if lta_pass < MAX_LTA_PASSES - 1:
-                print(f"\n   ⚠️  {pass_retryable_count} DUM(s) Selenium en échec — passe {lta_pass + 2}/{MAX_LTA_PASSES} dans 5s...")
+                print(f"\n   ⚠️  {pass_retryable_count} DUM(s) Selenium en échec — passe {lta_pass + 2}/{MAX_LTA_PASSES} après une pause...")
         
         # ====================================================================
         # LTA SUMMARY
@@ -13515,6 +13553,11 @@ if __name__ == "__main__":
         print("\n❌ Choix invalide!")
         exit(1)
     
+    # Rythme humain + garde-fous BADR: refuse de démarrer pendant la pause qui suit un
+    # blocage ou si un autre bot BADR tourne déjà; puis toutes les actions passent par hp.
+    hp.startup_guard()
+    hp.install()
+
     # Lancer Edge avec un nouveau profil
     profile_path, debug_port = start_fresh_edge()
     
@@ -13597,6 +13640,8 @@ if __name__ == "__main__":
                             ed_skipped = 0
                             
                             for folder_path, folder_name in folders_to_process:
+                                hp.between_items_pause(folder_name)
+                                ensure_badr_session(driver)
                                 result = process_lta_folder_ed_only(driver, folder_path, folder_name)
                                 if result is True:
                                     ed_success += 1
@@ -13788,7 +13833,7 @@ if __name__ == "__main__":
                 # Attendre que tous les processus Edge soient terminés
                 print("🔄 Fermeture des processus Edge...")
                 force_kill_edge_processes()
-                time.sleep(2)
+                hp.sleep(2)
                 
                 # Supprimer le profil avec retries
                 if os.path.exists(profile_path):
@@ -13801,7 +13846,7 @@ if __name__ == "__main__":
                         except PermissionError as e:
                             if retry < max_retries - 1:
                                 print(f"   ⏳ Fichier verrouillé, nouvelle tentative dans 2s... ({retry + 1}/{max_retries})")
-                                time.sleep(2)
+                                hp.sleep(2)
                                 # Forcer la fermeture des processus Edge restants
                                 force_kill_edge_processes()
                             else:
@@ -13810,7 +13855,7 @@ if __name__ == "__main__":
                             if retry == max_retries - 1:
                                 print(f"⚠️  Impossible de supprimer le profil: {e}")
                             else:
-                                time.sleep(1)
+                                hp.sleep(1)
             except Exception as e:
                 print(f"⚠️  Erreur lors du nettoyage: {e}")
             

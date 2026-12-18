@@ -5,6 +5,7 @@
 !.gitignore
 !badr_login_test.py
 !script_all_fuzy_match.py
+!human_pacing.py
 !validation.py
 !requirements.txt
 !known_companies.json
