@@ -4124,7 +4124,7 @@ def ensure_badr_session(driver):
         raise SystemExit(4)
     _SESSION_RELOGINS['count'] += 1
     print("\n🔐 Session BADR expirée — une seule reconnexion pour ce run, après une pause...")
-    hp.long_wait(60, 120, "avant reconnexion")
+    hp.long_wait(20, 40, "avant reconnexion")
     if not navigate_and_login(driver):
         print("🛑 Reconnexion BADR impossible — arrêt du run.")
         raise SystemExit(4)

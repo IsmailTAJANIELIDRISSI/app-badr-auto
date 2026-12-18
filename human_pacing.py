@@ -43,32 +43,36 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 
 DEFAULTS = {
     "enabled": True,
-    # Pause de réflexion avant chaque action (clic, navigation, envoi), en secondes
-    "think_min_s": 1.0,
-    "think_max_s": 4.0,
-    # Pause longue (lecture, café) toutes les 8 à 12 actions
-    "long_pause_every_min": 8,
-    "long_pause_every_max": 12,
-    "long_min_s": 5.0,
-    "long_max_s": 10.0,
+    # Réglé pour ne rallonger un run que de ~2 à 5 min par rapport à l'ancienne version
+    # (dry-run: ED 26 lots ≈ +2 min, Phase 2 de 11 DUMs ≈ +4.5 min).
+    # Petite pause avant chaque action (clic, navigation, envoi), en secondes
+    "think_min_s": 0.1,
+    "think_max_s": 0.25,
+    # Pause un peu plus longue toutes les 40 à 60 actions
+    "long_pause_every_min": 40,
+    "long_pause_every_max": 60,
+    "long_min_s": 3.0,
+    "long_max_s": 6.0,
     # Entre deux déclarations / ED / LTA
-    "between_items_min_s": 8.0,
-    "between_items_max_s": 20.0,
-    # Frappe caractère par caractère
-    "human_type": True,
+    "between_items_min_s": 2.0,
+    "between_items_max_s": 4.0,
+    # Frappe caractère par caractère (désactivée: coûte plusieurs minutes, n'allège pas le serveur)
+    "human_type": False,
     "type_key_min_ms": 60,
     "type_key_max_ms": 220,
     "type_punct_extra_min_ms": 20,   # après espace / ponctuation (reste < délai des
     "type_punct_extra_max_ms": 50,   # autocomplétions BADR: pas de requête en plus)
     "type_focus_min_s": 0.3,
     "type_focus_max_s": 1.0,
-    # Débit maximum
-    "max_actions_per_minute": 8,
-    "max_items_per_hour": 12,
-    # Les attentes fixes de l'app sont allongées au hasard de 0 à +30 % (jamais raccourcies)
-    "sleep_jitter": 0.3,
+    # Avant un clic: attente max que l'élément soit visible/actif (s)
+    "click_wait_visible_s": 1.0,
+    # Débit maximum (garde-fou contre les rafales; le rythme normal de l'app est ~20-25/min)
+    "max_actions_per_minute": 40,
+    "max_items_per_hour": 30,
+    # Les attentes fixes de l'app sont allongées au hasard de 0 à +3 % (jamais raccourcies)
+    "sleep_jitter": 0.03,
     # Nouvelles tentatives: attente exponentielle + hasard
-    "backoff_s": [30, 120, 300],
+    "backoff_s": [10, 30, 60],
     "backoff_jitter": 0.2,
     # Blocage détecté: plus aucune action BADR pendant au moins N minutes
     "block_cooldown_min": 45,
@@ -333,7 +337,7 @@ def sleep(seconds):
 
 
 def think_pause():
-    """Pause de réflexion avant une action (1 à 4 s), et de temps en temps une pause longue."""
+    """Petite pause avant une action (think_min_s–think_max_s), et de temps en temps une pause longue."""
     pause = _lognormal_between("think", CFG["think_min_s"], CFG["think_max_s"])
     if _pace["next_long"] is None:
         _pace["next_long"] = random.randint(CFG["long_pause_every_min"], CFG["long_pause_every_max"])
@@ -364,7 +368,7 @@ def before_action(kind, detail=""):
 
 
 def between_items_pause(label=""):
-    """Entre deux déclarations / ED / LTA: 8 à 20 s, et au plus max_items_per_hour par heure."""
+    """Entre deux déclarations / ED / LTA (between_items_*), et au plus max_items_per_hour par heure."""
     _raise_if_blocked()
     if not CFG["enabled"]:
         return
@@ -385,7 +389,7 @@ def between_items_pause(label=""):
 
 
 def backoff_pause(attempt, label=""):
-    """Avant la n-ième nouvelle tentative: 30 s, 2 min, 5 min (± hasard). Jamais immédiat."""
+    """Avant la n-ième nouvelle tentative: backoff_s (10 s, 30 s, 60 s par défaut, ± hasard). Jamais immédiat."""
     _raise_if_blocked()
     if not CFG["enabled"] or attempt <= 0:
         return
@@ -469,12 +473,12 @@ def _describe(element):
 
 
 def _prepare_click(element):
-    """Avant un clic: élément amené à l'écran, puis attente (≤ 5 s) qu'il soit visible et actif."""
+    """Avant un clic: élément amené à l'écran, puis attente (≤ click_wait_visible_s) qu'il soit visible et actif."""
     try:
         _ORIG["execute_script"](element.parent, "arguments[0].scrollIntoView({block: 'center'});", element)
     except Exception:
         return
-    end = time.time() + 5
+    end = time.time() + CFG["click_wait_visible_s"]
     while time.time() < end:
         try:
             if element.is_displayed() and element.is_enabled():
@@ -667,7 +671,7 @@ def _main(argv):
         for t, kind, detail, wait in result["timeline"]:
             print(f"  t={t:7.1f}s  {kind:<6} {detail:<18} (attente {wait:5.1f}s)")
         print(f"  ... avant ≈ {result['before_s'] / 60:.0f} min  →  après ≈ {result['after_s'] / 60:.0f} min "
-              f"(×{result['after_s'] / max(result['before_s'], 1):.1f}), {result['rate']:.1f} actions/min")
+              f"(+{(result['after_s'] - result['before_s']) / 60:.1f} min), {result['rate']:.1f} actions/min")
 
 
 if __name__ == "__main__":

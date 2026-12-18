@@ -5,15 +5,17 @@ Last updated: 2026-11-04
 ## Recently Fixed
 
 - **2026-12-18 — Rythme humain + garde-fous BADR (`human_pacing.py`, réglages `config/pacing.json`).**
-  - Pauses de réflexion avant chaque action, longues pauses, 8 actions/min, 12 déclarations/h, frappe caractère par caractère, 8–20 s entre déclarations.
-  - Backoff 30 s / 2 min / 5 min sur tous les retries.
+  - Réglages allégés à la demande de l'utilisateur: un run ne prend que +2 à 5 min de plus qu'avant (dry-run: ED de 26 lots +1.8 min, Phase 2 de 11 DUMs +4.5 min).
+    - Pause 0.1–0.25 s avant chaque action, 3–6 s toutes les 40–60 actions, 2–4 s entre déclarations.
+    - 40 actions/min max, 30 déclarations/h.
+    - Frappe caractère par caractère désactivée.
+  - Backoff 10 s / 30 s / 60 s sur tous les retries.
   - Une seule reconnexion par lancement.
   - Verrou "un seul bot à la fois".
   - Arrêt + cooldown de 45 min sur signe de blocage (connexion coupée, 403/429).
   - Journal CSV horodaté.
   - `python human_pacing.py --dry-run`.
   - Les données saisies ne changent pas.
-  - Un lancement prend environ ×3.5 plus longtemps.
   - **À vérifier sur un vrai lancement:** le résumé de fin et `logs/badr_actions_*.csv`.
   - **Si plusieurs PC utilisent BADR:** régler `lock_dir` sur un dossier partagé.
   - See PROGRESS.md.

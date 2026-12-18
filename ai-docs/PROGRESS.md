@@ -39,10 +39,30 @@ _Populated as we work. Each entry = problem + solution + files changed._
 - Journal: chaque action BADR est horodatée dans `logs/badr_actions_*.csv`, avec un résumé en fin de lancement.
 - `python human_pacing.py --dry-run`: affiche la chronologie simulée sans ouvrir BADR.
 
-**Durée estimée (dry-run, réglages par défaut):**
+**Durée estimée (dry-run, premiers réglages):**
 - ED de 26 lots: ≈ 15 min → ≈ 52 min (×3.4).
 - Phase 2 de 11 DUMs: ≈ 34 min → ≈ 120 min (×3.5).
 - Environ 7 actions/min.
+
+**Le même jour, demande utilisateur: ne rallonger un run que de 2 à 5 min.** Les valeurs par défaut ont été allégées:
+- petite pause avant action: 0.1–0.25 s;
+- pause longue: 3–6 s toutes les 40–60 actions;
+- entre deux déclarations: 2–4 s;
+- frappe caractère par caractère **désactivée** (`human_type=false`);
+- débit max: 40 actions/min (garde-fou anti-rafale; le rythme normal de l'app est d'environ 21/min);
+- 30 déclarations/h;
+- attentes existantes allongées de 0 à 3 %;
+- backoff: 10 s / 30 s / 60 s;
+- attente max qu'un élément soit visible avant un clic: 1 s (`click_wait_visible_s`);
+- attente avant reconnexion: 20–40 s.
+
+Inchangés: verrou un seul bot, arrêt + cooldown de 45 min sur signe de blocage, une seule reconnexion, journal CSV.
+
+Nouveau dry-run:
+- ED de 26 lots: ≈ 15 → 17 min (**+1.8 min**);
+- Phase 2 de 11 DUMs: ≈ 34 → 39 min (**+4.5 min**).
+
+Si une erreur déclenche un retry, ajouter 10 à 60 s par tentative.
 
 **Tests (Edge réel + page BADR simulée): 14/14 OK.**
 - Réparation des lots avec rythme installé.
