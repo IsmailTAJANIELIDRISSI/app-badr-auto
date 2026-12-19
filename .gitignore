@@ -6,6 +6,7 @@
 !badr_login_test.py
 !script_all_fuzy_match.py
 !human_pacing.py
+!debug_creer_declaration.py
 !validation.py
 !requirements.txt
 !known_companies.json
@@ -101,3 +102,6 @@ errors_*
 *_backup*
 *_old*
 *_test*
+
+# Diagnostic manuel (captures/sources BADR)
+debug_out/
