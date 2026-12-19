@@ -166,18 +166,59 @@ def snapshot(driver, label):
         print(f"   (source impossible: {e})")
 
 
+DEDOUANEMENT_XPATH = ("//h3[contains(@class,'ui-panelmenu-header')]//a[contains(text(),'DEDOUANEMENT')]"
+                      " | //a[contains(normalize-space(.),'DEDOUANEMENT')]"
+                      " | //h3[contains(.,'DEDOUANEMENT')]")
+
+
+def list_frames(driver):
+    """Liste les iframes du document courant (id / name / src)."""
+    driver.switch_to.default_content()
+    frames = driver.find_elements(By.TAG_NAME, "iframe")
+    print(f"   iframes dans la page: {len(frames)}")
+    for i, fr in enumerate(frames):
+        try:
+            print(f"     [{i}] id={fr.get_attribute('id')!r} name={fr.get_attribute('name')!r} "
+                  f"src={fr.get_attribute('src')!r}")
+        except Exception:
+            print(f"     [{i}] (illisible)")
+    return frames
+
+
+def _find_menu_context(driver):
+    """Trouve où est le menu DEDOUANEMENT: document principal ou une iframe.
+    Laisse le driver positionné dans le bon contexte et renvoie une étiquette, sinon None."""
+    driver.switch_to.default_content()
+    if driver.find_elements(By.XPATH, DEDOUANEMENT_XPATH):
+        return "document principal"
+    for i, fr in enumerate(driver.find_elements(By.TAG_NAME, "iframe")):
+        try:
+            driver.switch_to.default_content()
+            driver.switch_to.frame(fr)
+            if driver.find_elements(By.XPATH, DEDOUANEMENT_XPATH):
+                return f"iframe [{i}] id={fr.get_attribute('id')!r}"
+        except Exception:
+            continue
+    driver.switch_to.default_content()
+    return None
+
+
 def open_dedouanement(driver, wait):
     print("\n📂 Ouverture du menu 'DEDOUANEMENT'...")
+    ctx = _find_menu_context(driver)
+    if ctx is None:
+        print("   ❌ DEDOUANEMENT introuvable (ni dans le document, ni dans une iframe).")
+        return False
+    print(f"   → menu trouvé dans: {ctx}")
     try:
-        link = wait.until(EC.element_to_be_clickable(
-            (By.XPATH, "//h3[contains(@class,'ui-panelmenu-header')]//a[contains(text(),'DEDOUANEMENT')]")))
+        link = wait.until(EC.element_to_be_clickable((By.XPATH, DEDOUANEMENT_XPATH)))
         driver.execute_script("arguments[0].scrollIntoView(true);", link)
         link.click()
         print("   ✓ DEDOUANEMENT cliqué")
         time.sleep(2)
         return True
     except Exception as e:
-        print(f"   ❌ DEDOUANEMENT introuvable: {e}")
+        print(f"   ❌ DEDOUANEMENT trouvé mais clic impossible: {e}")
         return False
 
 
@@ -248,6 +289,7 @@ def main(argv):
 
     wait = WebDriverWait(driver, 15)
     snapshot(driver, "apres_login")
+    list_frames(driver)   # structure de la page (le menu est peut-être dans une iframe)
 
     if not open_dedouanement(driver, wait):
         snapshot(driver, "echec_dedouanement")
@@ -260,6 +302,17 @@ def main(argv):
     print("\n⏳ Attente de la réponse de BADR (10 s)...")
     time.sleep(10)
     snapshot(driver, "apres_clic")
+
+    # Le formulaire se charge dans une iframe (iframeMenu): on regarde aussi dedans.
+    try:
+        driver.switch_to.default_content()
+        frames = driver.find_elements(By.ID, "iframeMenu") or driver.find_elements(By.TAG_NAME, "iframe")
+        if frames:
+            driver.switch_to.frame(frames[0])
+            snapshot(driver, "apres_clic_iframe")
+            driver.switch_to.default_content()
+    except Exception as e:
+        print(f"   (lecture de l'iframe du formulaire impossible: {e})")
 
     print("\n✅ Terminé. Regardez les fichiers dans:", OUT_DIR)
     print("   (la fenêtre du navigateur reste ouverte — fermez-la vous-même)")
