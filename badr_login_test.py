@@ -1533,11 +1533,15 @@ def recover_ed_lot_form(driver, wait, lot_reference=None):
         return False
 
     for tab_id, label in (('mainTab:tab3', 'Quantités'), ('mainTab:tab4', 'LTA')):
+        if _f5_abort_lot():
+            return False
         try:
             try:
                 wait_for_ui_blocker_disappear(driver, timeout=10)
             except Exception:
                 _accept_open_alerts(driver)
+            if _f5_abort_lot():
+                return False
             link = driver.find_element(By.CSS_SELECTOR, f"a[href='#{tab_id}']")
             driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", link)
             try:
@@ -1550,6 +1554,8 @@ def recover_ed_lot_form(driver, wait, lot_reference=None):
                 wait_for_ui_blocker_disappear(driver, timeout=10)
             except Exception:
                 _accept_open_alerts(driver)
+            if _f5_abort_lot():
+                return False
             print(f"         ✓ Onglet {label}")
         except Exception as e:
             print(f"         ⚠️  Onglet {label}: {e}")
@@ -2143,6 +2149,12 @@ def ed_lot_checkpoint(driver, wait, lta_folder_path, ed_key, done_lots, remainin
         print(f"      ⚠️  Checkpoint ignoré (clic SAUVEGARDER impossible: {e}) — on continue les lots")
         return True
     _saved_done, _saw_busy = _wait_save_ajax_complete(driver)
+    if f5_challenge_seen():
+        # Défi JS F5 ASM en réponse au SAUVEGARDER : rien n'a été sauvegardé, le voile est coincé.
+        # Pas de checkpoint (la référence serait illisible) — sortie immédiate, reprise au dernier.
+        _f5_abort_lot()
+        print("      ❌ Checkpoint interrompu (défi F5 ASM) — reprise au dernier checkpoint après rechargement")
+        return False
     if not _saw_busy:
         # Aucune activité AJAX après le clic: sauvegarde probablement NON partie (clic manqué)
         # → ne pas marquer l'ED comme enregistré dans BADR ni écrire un checkpoint trompeur.
@@ -2529,8 +2541,17 @@ def resume_ed_from_checkpoint(driver, lta_folder_path, ed_key, entry, on_validat
                     raise
                 except Exception as e:
                     print(f"      ⚠️  Tentative {attempt + 1}/3 lot {lot.get('n')}: {e}")
+                    if _f5_abort_lot(lot.get('n')):
+                        break
                     recover_ed_lot_form(driver, wait, lot['reference_lot'])
+                    if _f5_abort_lot(lot.get('n')):
+                        break
             if not added:
+                if f5_challenge_seen():
+                    # Défi JS F5 ASM vu pendant la saisie : pas de 2e/3e tentative sur la page au
+                    # voile coincé → retour direct à resume_with_challenge_retries (reload + reprise).
+                    print(f"   🧩 Lot {lot.get('n')} abandonné (défi F5 ASM) — rechargement complet puis reprise au checkpoint")
+                    return False
                 print(f"   ❌ Lot {lot.get('n')} non ajouté après 3 tentatives — reprise interrompue")
                 return_to_home_after_error(driver)
                 return False
@@ -2547,6 +2568,10 @@ def resume_ed_from_checkpoint(driver, lta_folder_path, ed_key, entry, on_validat
         click_ed_menu_action(driver, wait, 'SAUVEGARDER', 'secure_174')
         ED_SAVE_CLICKED['value'] = True
         _wait_save_ajax_complete(driver)
+        if f5_challenge_seen():
+            _f5_abort_lot()
+            print("   ❌ Sauvegarde finale interrompue (défi F5 ASM) — reprise au dernier checkpoint après rechargement")
+            return False
         hp.sleep(1)
         record_ed_checkpoint(lta_folder_path, ed_key, "tous les lots sauvegardés — validation en cours",
                              all_lots, [], read_ed_saved_reference(driver, attempts=2), marque,
@@ -3836,6 +3861,12 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                     lot_creation_successful = True  # Mark success - exit while loop
                     
                 except Exception as lot_error:
+                    # Défi JS F5 ASM détecté pendant la saisie du lot (réponse AJAX = page « Please
+                    # enable JavaScript… » → voile BlockUI coincé) : retenter le MÊME lot sur cette
+                    # page ne peut pas aboutir. On sort tout de suite — l'appelant recharge la page
+                    # (script TSPD) puis reprend l'ED au checkpoint.
+                    if _f5_abort_lot(dum_index):
+                        return False
                     # Error occurred during lot creation
                     retry_attempt += 1
                     
@@ -3875,12 +3906,16 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                             print(f"      ⚠️ Erreur Selenium détectée: {error_message}")
                             print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - même déclaration, sans refresh...")
                             recover_ed_lot_form(driver, wait, lot_reference)
+                            if _f5_abort_lot(dum_index):
+                                return False
                             continue  # Retry the lot in while loop
                         else:
                             # Unknown error type - same recovery, on the same declaration
                             print(f"      ⚠️ Erreur inconnue: {error_message}")
                             print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - même déclaration, sans refresh...")
                             recover_ed_lot_form(driver, wait, lot_reference)
+                            if _f5_abort_lot(dum_index):
+                                return False
                             continue  # Retry the lot in while loop
                     else:
                         # Max retries reached
@@ -4922,13 +4957,31 @@ def _stuck_diag(driver):
 # se résout QUE si le script /TSPD/…?type=10 s'exécute dans un vrai
 # document → recharger la page (refresh), puis reprendre au checkpoint.
 # ----------------------------------------------------------------------
-_F5_CHAL = {'seen': False, 'sid': None}
+_F5_CHAL = {'seen': False, 'sid': None, 'announced': False}
 
 
 def reset_f5_challenge():
     """Remet à zéro le drapeau « défi F5 vu » (avant chaque tentative)."""
     _F5_CHAL['seen'] = False
     _F5_CHAL['sid'] = None
+    _F5_CHAL['announced'] = False
+
+
+def _f5_abort_lot(lot_label=None):
+    """Défi JS F5 ASM détecté pendant un lot (réponse AJAX = page « Please enable JavaScript… »
+    → voile BlockUI coincé, jQuery.active bloqué) : retenter le MÊME lot sur cette page ne peut
+    pas aboutir (même voile, même DOM). Annonce l'abandon (une seule fois par défi) et retourne
+    True : l'appelant sort immédiatement du lot, la page est rechargée (script TSPD) et l'ED
+    repris au checkpoint. Retourne False si aucun défi n'a été vu."""
+    if not f5_challenge_seen():
+        return False
+    if not _F5_CHAL.get('announced'):
+        _F5_CHAL['announced'] = True
+        where = f" du lot {lot_label}" if lot_label is not None else ''
+        print(f"      🧩 Défi F5 ASM détecté (support ID {f5_challenge_support_id() or '?'}) — "
+              f"abandon immédiat{where} sans nouvelle tentative (voile BlockUI coincé) : "
+              f"rechargement puis reprise au checkpoint")
+    return True
 
 
 def f5_challenge_seen():
@@ -9180,6 +9233,12 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                         lot_creation_successful = True  # Mark success - exit while loop
                         
                 except Exception as lot_error:
+                    # Défi JS F5 ASM détecté pendant la saisie du lot (réponse AJAX = page « Please
+                    # enable JavaScript… » → voile BlockUI coincé) : retenter le MÊME lot sur cette
+                    # page ne peut pas aboutir. On sort tout de suite — l'appelant recharge la page
+                    # (script TSPD) puis reprend l'ED au checkpoint.
+                    if _f5_abort_lot(dum_index):
+                        return False
                     # Error occurred during lot creation
                     retry_attempt += 1
                     
@@ -9235,6 +9294,8 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - même déclaration, sans refresh...")
                             # PAS de driver.refresh(): BADR perd la déclaration et revient à l'accueil.
                             recover_ed_lot_form(driver, wait, lot_reference)
+                            if _f5_abort_lot(dum_index):
+                                return False
                             # Le lot sera recréé automatiquement (clic "Nouveau" dans le while loop)
                             continue  # Retry the lot in while loop
                         else:
@@ -9242,6 +9303,8 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             print(f"      ⚠️ Erreur inconnue: {error_message}")
                             print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - même déclaration, sans refresh...")
                             recover_ed_lot_form(driver, wait, lot_reference)
+                            if _f5_abort_lot(dum_index):
+                                return False
                             # Le lot sera recréé automatiquement (clic "Nouveau" dans le while loop)
                             continue  # Retry the lot in while loop
                     else:
@@ -10908,6 +10971,12 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                     lot_creation_successful = True  # Mark success - exit while loop
                     
                 except Exception as lot_error:
+                    # Défi JS F5 ASM détecté pendant la saisie du lot (réponse AJAX = page « Please
+                    # enable JavaScript… » → voile BlockUI coincé) : retenter le MÊME lot sur cette
+                    # page ne peut pas aboutir. On sort tout de suite — l'appelant recharge la page
+                    # (script TSPD) puis reprend l'ED au checkpoint.
+                    if _f5_abort_lot(dum_index):
+                        return False
                     # Error occurred during lot creation
                     retry_attempt += 1
                     
@@ -10950,6 +11019,8 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - même déclaration, sans refresh...")
                             reuse_current_lot_form = False
                             recover_ed_lot_form(driver, wait, lot_reference)
+                            if _f5_abort_lot(dum_index):
+                                return False
                             continue  # Retry the lot in while loop
 
                         else:
@@ -10958,6 +11029,8 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             print(f"      🔄 Retry {retry_attempt + 1}/{MAX_LOT_RETRIES} - même déclaration, sans refresh...")
                             reuse_current_lot_form = False
                             recover_ed_lot_form(driver, wait, lot_reference)
+                            if _f5_abort_lot(dum_index):
+                                return False
                             continue  # Retry the lot in while loop
                     
                     else:
