@@ -3914,8 +3914,20 @@ def wait_for_ui_blocker_disappear(driver, timeout=10):
                 inflight = _ajax_inflight(driver)
             except Exception:
                 inflight = -1
+            try:
+                pending = _pending_ajax(driver)
+            except Exception:
+                pending = []
             print(f"      ⏳ Voile BlockUI toujours visible après {timeout:g} s "
                   f"({'; '.join(blockers)[:160]}) — requêtes AJAX en cours: {inflight}")
+            for p in pending[:4]:
+                extra = ""
+                if p["bi"]:
+                    extra += f" [{p['bi'][:110]}]"
+                if p["top"]:
+                    extra += " (document racine)"
+                print(f"         ↳ XHR en attente depuis {p['age']:.0f} s : "
+                      f"{p['m']} {p['u'][:120]}{extra}")
             return False
         hp.sleep(0.3)
 
@@ -4044,6 +4056,55 @@ def _ajax_inflight(driver):
         raise
     except Exception:
         return 0
+
+
+# Détail des XHR encore en cours (window.__badrOpen, posé par human_pacing._NET_HOOK_JS) :
+# {âge, méthode, URL, paramètres JSF (bi), cadre courant ou document racine}. Sert au
+# diagnostic « voile BlockUI qui ne part jamais » : nomme LA requête bloquée au lieu du
+# simple compteur __badrInFlight.
+_PENDING_AJAX_JS = """
+try {
+  var now = Date.now(), out = [];
+  function __badrPend(o, isTop) {
+    if (!o) return;
+    for (var k in o) {
+      if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
+      var e = o[k] || {};
+      out.push({age: now - (e.t || now), m: String(e.m || 'GET'), u: String(e.u || ''),
+                bi: String(e.bi || ''), top: isTop ? 1 : 0});
+    }
+  }
+  try { __badrPend(window.__badrOpen, false); } catch (e1) {}
+  try { var T = window.top; if (T && T !== window) __badrPend(T.__badrOpen, true); } catch (e2) {}
+  out.sort(function (a, b) { return b.age - a.age; });
+  return JSON.stringify(out.slice(0, 8));
+} catch (e) { return '[]'; }
+"""
+
+
+def _pending_ajax(driver):
+    """Requêtes XHR encore en cours (envoyées, loadend pas encore reçu), cadre courant +
+    document racine : [{"age": s, "m": méthode, "u": URL, "bi": params JSF, "top": bool}],
+    les plus anciennes d'abord. Liste vide si aucune (ou si illisible)."""
+    try:
+        raw = driver.execute_script(_PENDING_AJAX_JS)
+        data = json.loads(raw) if isinstance(raw, str) and raw else []
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        return []
+    res = []
+    if isinstance(data, list):
+        for e in data:
+            if not isinstance(e, dict):
+                continue
+            try:
+                age = float(e.get("age") or 0) / 1000.0
+            except (TypeError, ValueError):
+                age = 0.0
+            res.append({"age": age, "m": str(e.get("m") or "GET"), "u": str(e.get("u") or ""),
+                        "bi": str(e.get("bi") or ""), "top": bool(e.get("top"))})
+    return res
 
 
 def _wait_save_ajax_complete(driver, timeout=25.0, start_timeout=3.0):

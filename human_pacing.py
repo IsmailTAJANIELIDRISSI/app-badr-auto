@@ -273,6 +273,9 @@ function __badrSrc(b) {
 if (!window.__badrNetHook) {
   window.__badrNetHook = true; window.__badrNetFails = 0; window.__badrF5 = 0; window.__badrInFlight = 0;
   window.__badrXhr = window.__badrXhr || [];
+  /* XHR EN COURS (envoyées, loadend pas encore reçu) : {id: {t, m, u, bi}} — nomme la
+     requête qui bloque quand un voile BlockUI ne disparaît jamais. */
+  window.__badrOpen = window.__badrOpen || {}; window.__badrSeq = window.__badrSeq || 0;
   var _open = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (m, u) {
     try { this.__bm = String(m || 'GET').toUpperCase(); this.__bu = String(u || ''); } catch (e) {}
@@ -283,7 +286,10 @@ if (!window.__badrNetHook) {
     var x = this, t0 = Date.now(), bi = '';
     try { bi = __badrSrc(arguments[0]); } catch (e) {}
     window.__badrInFlight = (window.__badrInFlight || 0) + 1;
+    var oid = ++window.__badrSeq;
+    try { window.__badrOpen[oid] = {t: t0, m: x.__bm || 'GET', u: String(x.__bu || '').slice(0, 180), bi: bi}; } catch (e) {}
     x.addEventListener('loadend', function () {
+      try { delete window.__badrOpen[oid]; } catch (e) {}
       window.__badrInFlight = Math.max(0, (window.__badrInFlight || 1) - 1);
       /* Journal (anneau) des 100 dernières XHR : sert à identifier LA requête refusée
          par F5 (méthode, URL, statut, durée, taille) et à voir celles qui précèdent. */
@@ -318,6 +324,7 @@ try {
     var TW = window.top;
     TW.__badrNetHook = true; TW.__badrNetFails = 0; TW.__badrF5 = 0; TW.__badrInFlight = 0;
     TW.__badrXhr = TW.__badrXhr || [];
+    TW.__badrOpen = TW.__badrOpen || {}; TW.__badrSeq = TW.__badrSeq || 0;
     var tOpen = TW.XMLHttpRequest.prototype.open;
     TW.XMLHttpRequest.prototype.open = function (m, u) {
       try { this.__bm = String(m || 'GET').toUpperCase(); this.__bu = String(u || ''); } catch (e) {}
@@ -328,7 +335,10 @@ try {
       var x = this, t0 = Date.now(), bi = '';
       try { bi = __badrSrc(arguments[0]); } catch (e) {}
       TW.__badrInFlight = (TW.__badrInFlight || 0) + 1;
+      var toid = ++TW.__badrSeq;
+      try { TW.__badrOpen[toid] = {t: t0, m: x.__bm || 'GET', u: String(x.__bu || '').slice(0, 180), bi: bi, top: 1}; } catch (e) {}
       x.addEventListener('loadend', function () {
+        try { delete TW.__badrOpen[toid]; } catch (e) {}
         TW.__badrInFlight = Math.max(0, (TW.__badrInFlight || 1) - 1);
         var e = {t: t0, d: Date.now() - t0, m: x.__bm || 'GET', u: String(x.__bu || '').slice(0, 180),
                  s: x.status, n: 0, f5: 0, top: 1};
