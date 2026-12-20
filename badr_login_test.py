@@ -6720,6 +6720,323 @@ def _wait_upload_input(driver, timeout=12.0):
     return None, None, "délai dépassé"
 
 
+# ----------------------------------------------------------------------
+# Onglet Articles — upload du Sheet et tableau des articles (Phase 2)
+# ----------------------------------------------------------------------
+# L'ancien contrôle lisait une table au sélecteur JSF FIGÉ (« j_id_3p_y7 », ID auto-
+# généré qui change d'une session à l'autre) → « Aucune donnée trouvée dans la table
+# après upload » à chaque DUM, même quand l'upload avait bien eu lieu ; et il attendait
+# la disparition du premier « div.ui-blockui » (souvent caché → retour immédiat) sans
+# jamais vérifier que le POST d'upload était parti ni terminé. Désormais :
+#   1) on lit l'horloge du navigateur avant send_keys puis on attend le VRAI POST XHR
+#      multipart du composant p:fileUpload (blueimp) dans le journal __badrXhr/__badrOpen
+#      (human_pacing._NET_HOOK_JS : POST sans paramètres JSF `bi`, corps = FormData) ;
+#   2) si aucun POST ne part, le composant n'est pas en envoi automatique (le fichier
+#      reste en attente) → clic sur son bouton « Upload » (.ui-fileupload-upload) ;
+#   3) on attend ensuite les VRAIES lignes du tableau des articles (toutes datatables de
+#      #mainTab:form1, lignes tbody tr[data-ri], hors ligne « ui-datatable-empty-message »).
+_UPLOAD_WAIT_JS = r"""
+try {
+  var since = __SINCE__, now = Date.now(), done = [], open = [], hooked = 0;
+  function __badrUpScan(w) {
+    if (!w) return;
+    try { if (w.__badrNetHook) { hooked = 1; } } catch (e0) {}
+    try {
+      var o = w.__badrOpen || {};
+      for (var k in o) {
+        if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
+        var e = o[k] || {};
+        if ((e.t || 0) >= since && String(e.m || '') === 'POST' && !e.bi) {
+          open.push({t: e.t || 0, m: 'POST', u: String(e.u || '').slice(0, 180)});
+        }
+      }
+    } catch (e1) {}
+    try {
+      var xs = w.__badrXhr || [];
+      var rs = w.__badrRes || [];
+      for (var i = xs.length - 1; i >= 0; i--) {
+        var x = xs[i] || {};
+        if ((x.t || 0) < since || String(x.m || '') !== 'POST' || x.bi) continue;
+        var h = '', tl = '';
+        for (var z = rs.length - 1; z >= 0; z--) {
+          var r = rs[z] || {};
+          if ((r.t || 0) === (x.t || 0)) {
+            h = String(r.head || '').slice(0, 500);
+            tl = String(r.tail || '').slice(-300);
+            break;
+          }
+        }
+        done.push({t: x.t || 0, d: x.d || 0, m: 'POST', u: String(x.u || '').slice(0, 180),
+                   s: x.s, n: x.n || 0, f5: x.f5 || 0, sid: String(x.sid || '').slice(0, 40),
+                   h: h, tl: tl});
+      }
+    } catch (e2) {}
+  }
+  __badrUpScan(window);
+  try { var T = window.top; if (T && T !== window) __badrUpScan(T); } catch (e3) {}
+  done.sort(function (a, b) { return (b.t || 0) - (a.t || 0); });
+  return JSON.stringify({now: now, hooked: hooked, open: open, done: done.slice(0, 4)});
+} catch (e) { return '{}'; }
+"""
+
+
+def _sheet_upload_start_button(driver):
+    """Bouton d'envoi du composant p:fileUpload de l'onglet Articles (envoi non automatique :
+    le fichier sélectionné reste en attente dans la liste du composant), visible et actif.
+    Cherche .ui-fileupload-upload (jamais .ui-fileupload-choose, qui ouvre le sélecteur de
+    fichier). Retourne l'élément ou None."""
+    sels = (
+        "#mainTab\\:form1 .ui-fileupload-upload",
+        "#mainTab\\:tab1 .ui-fileupload-upload",
+        "#mainTab\\:form1 button.start",
+        "#mainTab\\:tab1 button.start",
+    )
+    for sel in sels:
+        try:
+            els = driver.find_elements(By.CSS_SELECTOR, sel)
+        except hp.BadrBlocked:
+            raise
+        except Exception:
+            els = []
+        for el in els:
+            try:
+                if not el.is_displayed() or not el.is_enabled():
+                    continue
+                cls = str(el.get_attribute("class") or "")
+                if "ui-state-disabled" in cls or "ui-helper-hidden" in cls:
+                    continue
+                return el
+            except Exception:
+                continue
+    return None
+
+
+def _wait_sheet_upload_done(driver, since_ms, timeout=90.0, start_grace=6.0):
+    """Attend la fin de l'envoi XHR du fichier Sheet (POST multipart du composant
+    p:fileUpload : pas de paramètres JSF `bi`, contrairement aux POST AJAX classiques).
+
+    `since_ms` = horloge navigateur (Date.now()) lue AVANT send_keys. Le POST est cherché
+    dans le cadre ET le document racine (journal __badrXhr / __badrOpen).
+
+    Retourne (statut, info) :
+      'ok'        POST terminé, 2xx/3xx, pas de défi F5        info={t, d, u, s, n, f5, sid}
+      'challenge' réponse = page-défi JS F5 ASM                info={sid}
+      'http'      POST terminé avec un statut inattendu        info={t, d, u, s, n, f5, sid}
+      'no-xhr'    aucun POST vu dans `start_grace` secondes    info={}
+      'timeout'   POST en cours mais pas terminé dans `timeout` secondes  info={t, u}
+    """
+    start = time.time()
+    deadline = start + timeout
+    start_deadline = start + start_grace
+    last_open = None
+    last_chal = 0.0
+    while True:
+        raw = None
+        try:
+            raw = driver.execute_script(_UPLOAD_WAIT_JS.replace("__SINCE__", str(int(since_ms))))
+        except hp.BadrBlocked:
+            raise
+        except Exception:
+            raw = None
+        data = {}
+        if isinstance(raw, str) and raw:
+            try:
+                data = json.loads(raw) or {}
+            except Exception:
+                data = {}
+        done = data.get("done") if isinstance(data, dict) else None
+        open_ = data.get("open") if isinstance(data, dict) else None
+        if isinstance(done, list) and done:
+            e = done[0] if isinstance(done[0], dict) else {}
+            try:
+                st = int(e.get("s"))
+            except (TypeError, ValueError):
+                st = 0
+            try:
+                f5f = int(e.get("f5") or 0)
+            except (TypeError, ValueError):
+                f5f = 0
+            h = str(e.get("h") or "")
+            tl = str(e.get("tl") or "")
+            info = {"t": e.get("t"), "d": e.get("d"), "u": str(e.get("u") or ""),
+                    "s": st, "n": e.get("n") or 0, "f5": f5f, "sid": str(e.get("sid") or "")}
+            # Défi JS F5 ASM dans la réponse de CE POST (page « Please enable JavaScript… »,
+            # servie en HTTP 200 : le drapeau f5 du hook ne couvre que « Request Rejected »).
+            sid_ch = _challenge_from_text(h + "\n" + tl) if (h or tl) else None
+            if sid_ch is not None:
+                if not f5_challenge_seen():
+                    _F5_CHAL['seen'] = True
+                    _F5_CHAL['sid'] = sid_ch or None
+                    print(f"      🧩 DÉFI JavaScript F5 ASM en réponse à l'upload du Sheet "
+                          f"(support ID {sid_ch or f5_challenge_support_id() or '?'})")
+                return 'challenge', {"sid": sid_ch or f5_challenge_support_id() or None}
+            if f5f:
+                if not f5_challenge_seen():
+                    _F5_CHAL['seen'] = True
+                    _F5_CHAL['sid'] = info["sid"] or None
+                    print(f"      🧩 DÉFI JavaScript F5 ASM en réponse à l'upload du Sheet "
+                          f"(support ID {info['sid'] or '?'})")
+                return 'challenge', {"sid": info["sid"] or f5_challenge_support_id() or None}
+            if st == 0 or st == 403 or (200 <= st < 400 and not (h or tl)):
+                try:
+                    if _f5_challenge_probe(driver):
+                        return 'challenge', {"sid": f5_challenge_support_id() or info["sid"]}
+                except hp.BadrBlocked:
+                    raise
+                except Exception:
+                    pass
+            if 200 <= st < 400:
+                return 'ok', info
+            return 'http', info
+        now = time.time()
+        if isinstance(open_, list) and open_:
+            last_open = open_[0] if isinstance(open_[0], dict) else {}
+            if now - last_chal >= 1.0:
+                last_chal = now
+                try:
+                    if _f5_challenge_probe(driver):
+                        return 'challenge', {"sid": f5_challenge_support_id() or None}
+                except hp.BadrBlocked:
+                    raise
+                except Exception:
+                    pass
+        elif last_open is None and now >= start_deadline:
+            return 'no-xhr', {}
+        if now >= deadline:
+            return 'timeout', last_open or {}
+        hp.sleep(0.4)
+
+
+# Tableau des articles : toutes les datatables du panneau Articles (#mainTab:form1,
+# repli #mainTab:tab1) — lignes réelles tbody tr[data-ri] (PrimeFaces), sinon tbody tr
+# avec >= 2 cellules hors ligne « ui-datatable-empty-message ». Renvoie aussi les textes
+# de la 1re ligne (colonne 3 = « Nb. cont. » historique).
+_ARTICLES_TABLE_JS = r"""
+try {
+  var root = document.getElementById('mainTab:form1') || document.getElementById('mainTab:tab1');
+  var scope = (root && root.querySelectorAll) ? root : document;
+  var tables = [], total = 0, first = [];
+  var tbs = scope.querySelectorAll('table');
+  for (var i = 0; i < tbs.length && i < 16; i++) {
+    var tb = tbs[i];
+    var rows = tb.querySelectorAll('tbody tr[data-ri]');
+    if (!rows || !rows.length) {
+      var all = tb.querySelectorAll('tbody tr'), tmp = [];
+      for (var j = 0; j < all.length; j++) {
+        var r = all[j];
+        var cls = ' ' + String(r.className || '') + ' ';
+        if (cls.indexOf('ui-datatable-empty-message') >= 0) continue;
+        var tds = r.querySelectorAll('td');
+        if (!tds || tds.length < 2) continue;
+        tmp.push(r);
+      }
+      rows = tmp;
+    }
+    if (!rows || !rows.length) continue;
+    tables.push({id: String(tb.id || '').slice(0, 90),
+                 cls: String(tb.className || '').slice(0, 80), n: rows.length});
+    total += rows.length;
+    if (!first.length) {
+      var cs = rows[0].querySelectorAll('td');
+      for (var k = 0; k < cs.length && k < 8; k++) {
+        var txt = String(cs[k].innerText || cs[k].textContent || '').replace(/\s+/g, ' ').trim();
+        first.push(txt.slice(0, 40));
+      }
+    }
+  }
+  return JSON.stringify({total: total, tables: tables, first: first});
+} catch (e) { return '{"total":0,"tables":[],"first":[]}'; }
+"""
+
+
+def _articles_table_rows(driver):
+    """État RÉEL du tableau des articles : {'total': n, 'tables': [{'id','cls','n'}],
+    'first': [textes des cellules de la 1re ligne]}. L'ID du tableau est auto-généré par
+    JSF et change : on scanne toutes les datatables du panneau Articles. total=0 si le
+    tableau est vide/absent ou illisible."""
+    empty = {"total": 0, "tables": [], "first": []}
+    try:
+        raw = driver.execute_script(_ARTICLES_TABLE_JS)
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        return empty
+    try:
+        data = json.loads(raw) if isinstance(raw, str) and raw else {}
+    except Exception:
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    try:
+        total = max(0, int(data.get("total") or 0))
+    except (TypeError, ValueError):
+        total = 0
+    tables = []
+    for t in (data.get("tables") or []):
+        if not isinstance(t, dict):
+            continue
+        try:
+            n = max(0, int(t.get("n") or 0))
+        except (TypeError, ValueError):
+            n = 0
+        if n > 0:
+            tables.append({"id": str(t.get("id") or ""), "cls": str(t.get("cls") or ""), "n": n})
+    first = [str(c)[:40] for c in (data.get("first") or []) if c is not None][:8]
+    if not total and tables:
+        total = sum(t["n"] for t in tables)
+    return {"total": total, "tables": tables, "first": first}
+
+
+def _wait_articles_table_rows(driver, timeout=15.0):
+    """Attend que le tableau des articles affiche de VRAIES lignes après l'upload.
+    Retourne le dernier état {'total', 'tables', 'first'} (total=0 au timeout)."""
+    end = time.time() + timeout
+    last_chal = 0.0
+    state = {"total": 0, "tables": [], "first": []}
+    while True:
+        try:
+            state = _articles_table_rows(driver)
+        except hp.BadrBlocked:
+            raise
+        if state.get("total"):
+            return state
+        now = time.time()
+        if now - last_chal >= 1.0:
+            last_chal = now
+            try:
+                if _f5_challenge_probe(driver):
+                    return state
+            except hp.BadrBlocked:
+                raise
+            except Exception:
+                pass
+        if now >= end:
+            return state
+        hp.sleep(0.4)
+
+
+def _upload_page_messages(driver):
+    """Messages visibles du formulaire (erreurs PrimeFaces, lignes du composant d'upload,
+    growl) via _UPLOAD_MESSAGES_JS : liste de textes courts, [] si aucun/illisible."""
+    try:
+        msgs = driver.execute_script(_UPLOAD_MESSAGES_JS) or []
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        return []
+    out = []
+    try:
+        for m in msgs:
+            t = str(m or "").strip()
+            if t and t not in out:
+                out.append(t[:220])
+            if len(out) >= 8:
+                break
+    except Exception:
+        return []
+    return out
+
+
 def get_blocage_partial_number(partial_config):
     """
     LTA blocage + partiel: renvoie le numéro du partiel fusionné avec le blocage.
@@ -11884,6 +12201,7 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         print(f"      ✓ Fichier trouvé: {os.path.basename(sheet_file_path)}")
         
         # Upload du fichier — attente robuste (ID historique puis repli input[type=file])
+        upload_since_ms = 0
         try:
             file_input, _fsel, _fail = _wait_upload_input(driver, timeout=12)
             if file_input is None:
@@ -11899,11 +12217,55 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             absolute_path = os.path.abspath(sheet_file_path)
             print(f"        Chemin absolu: {absolute_path}")
 
+            # Horloge du navigateur AVANT la sélection du fichier : sert à retrouver le
+            # POST multipart de l'upload dans le journal XHR (__badrXhr/__badrOpen).
+            try:
+                upload_since_ms = int(driver.execute_script("return Date.now();"))
+            except hp.BadrBlocked:
+                raise
+            except Exception:
+                upload_since_ms = int((time.time() - 1.0) * 1000)
+
             file_input.send_keys(absolute_path)
             print(f"      ✓ Fichier uploadé: {os.path.basename(sheet_file_path)}")
 
-            # Attendre que l'upload soit traité
-            hp.sleep(3)
+            # Ancien code : hp.sleep(3) puis lecture d'une table au sélecteur JSF figé
+            # (« j_id_3p_y7 », jamais trouvé → faux « Aucune donnée trouvée ») et attente
+            # d'un « div.ui-blockui » caché (retour immédiat). On attend désormais le VRAI
+            # POST XHR multipart du composant p:fileUpload (blueimp), puis ses effets.
+            _up_status, _up_info = _wait_sheet_upload_done(driver, upload_since_ms)
+            if _up_status == 'no-xhr':
+                # Envoi non automatique : le fichier reste en attente dans le composant et
+                # il faut cliquer son bouton « Upload » (comme dans l'onglet Documents).
+                _start_btn = _sheet_upload_start_button(driver)
+                if _start_btn is not None:
+                    print("      ⚠️  Aucun envoi automatique détecté — clic sur le bouton « Upload » du composant...")
+                    _safe_click(driver, _start_btn)
+                    _up_status, _up_info = _wait_sheet_upload_done(driver, upload_since_ms)
+            if _up_status == 'ok':
+                print(f"      ✓ Envoi Sheet terminé: POST {str(_up_info.get('u') or '')[:90]} → "
+                      f"{_up_info.get('s')} ({_up_info.get('n', 0)} o, {_up_info.get('d', 0)} ms)")
+            elif _up_status == 'challenge':
+                print("      🧩 Défi JavaScript F5 ASM en réponse à l'upload du Sheet "
+                      f"(support ID {_up_info.get('sid') or f5_challenge_support_id() or '?'}) — "
+                      f"rechargement complet de la page")
+                try:
+                    solve_f5_challenge_by_reload(driver)
+                except hp.BadrBlocked:
+                    raise
+                except Exception as f5_err:
+                    print(f"      ⚠️  Rechargement après défi F5: {f5_err}")
+                return False
+            elif _up_status == 'http':
+                print(f"      ⚠️  Upload Sheet terminé avec un statut inattendu: POST "
+                      f"{str(_up_info.get('u') or '')[:90]} → {_up_info.get('s')} "
+                      f"({_up_info.get('n', 0)} o, {_up_info.get('d', 0)} ms)")
+            elif _up_status == 'timeout':
+                print("      ⚠️  POST d'upload du Sheet toujours en cours après le délai d'attente")
+            else:
+                print("      ⚠️  Aucun POST d'upload du Sheet détecté (aucun bouton « Upload » actionnable) — poursuite")
+                for _m in _upload_page_messages(driver)[:4]:
+                    print(f"         ↳ message affiché: {_m[:200]}")
 
         except hp.BadrBlocked:
             raise
@@ -11920,59 +12282,62 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         expected_positions = dum_data.get('total_positions', 0)
         print(f"      📊 Positions attendues (summary_file): {expected_positions}")
         
-        # Attendre que la table soit chargée après l'upload
-        hp.sleep(2)
-        
-        try:
-            # Lire le nombre de positions calculé par le système
-            # La table contient les articles importés
-            # On cherche la valeur dans la colonne "Nb. cont." (3ème td de chaque row)
-            
-            # Trouver toutes les lignes de la table
-            table_rows = driver.find_elements(By.CSS_SELECTOR, "tbody#mainTab\\:form1\\:j_id_3p_y7_data tr")
-            
-            if not table_rows:
-                print("      ⚠️  Aucune donnée trouvée dans la table après upload")
+        # Attendre les VRAIES lignes du tableau des articles (datatable PrimeFaces re-rendue
+        # par AJAX après l'upload ; l'ID auto-généré par JSF change d'une session à l'autre).
+        _art = _wait_articles_table_rows(driver, timeout=15)
+        _art_total = int((_art or {}).get('total') or 0)
+        if _art_total <= 0:
+            print("      ⚠️  Aucune ligne d'article affichée après l'upload")
+            for _m in _upload_page_messages(driver)[:5]:
+                print(f"         ↳ message affiché: {_m[:200]}")
+        else:
+            _tab_txt = ", ".join(
+                f"{(t.get('id') or t.get('cls') or '?')[:60]}={t.get('n')}"
+                for t in ((_art or {}).get('tables') or [])[:4])
+            print(f"      📋 {_art_total} ligne(s) d'article(s) affichée(s) [{_tab_txt}]")
+            _cells = (_art or {}).get('first') or []
+            if len(_cells) >= 3:
+                system_positions_text = str(_cells[2]).strip()
+                try:
+                    system_positions = int(system_positions_text)
+                    print(f"      🔢 Positions calculées (système): {system_positions}")
+                    if expected_positions == 0:
+                        print(f"      ⚠️  Pas de validation possible (expected_positions = 0)")
+                    elif system_positions == expected_positions:
+                        print(f"      ✅ VALIDATION OK: {system_positions} = {expected_positions}")
+                    else:
+                        print(f"      ⚠️  DIVERGENCE: Système={system_positions}, Attendu={expected_positions}")
+                        print(f"         ↳ 1re ligne: {' | '.join(str(c)[:30] for c in _cells[:7])}")
+                except ValueError:
+                    print(f"      ⚠️  Colonne 3 non numérique ('{system_positions_text[:40]}') — "
+                          f"1re ligne: {' | '.join(str(c)[:30] for c in _cells[:7])}")
             else:
-                print(f"      📋 {len(table_rows)} ligne(s) trouvée(s) dans la table")
-                
-                # Lire la valeur de "Nb. cont." dans la première ligne
-                # (normalement devrait être dans la 3ème colonne)
-                first_row = table_rows[0]
-                cells = first_row.find_elements(By.TAG_NAME, "td")
-                
-                if len(cells) >= 3:
-                    system_positions_text = cells[2].text.strip()
-                    try:
-                        system_positions = int(system_positions_text)
-                        print(f"      🔢 Positions calculées (système): {system_positions}")
-                        
-                        # Comparaison
-                        if expected_positions == 0:
-                            print(f"      ⚠️  Pas de validation possible (expected_positions = 0)")
-                        elif system_positions == expected_positions:
-                            print(f"      ✅ VALIDATION OK: {system_positions} = {expected_positions}")
-                        else:
-                            print(f"      ⚠️  DIVERGENCE: Système={system_positions}, Attendu={expected_positions}")
-                            # Pour l'instant, on continue quand même
-                    except ValueError:
-                        print(f"      ⚠️  Impossible de convertir '{system_positions_text}' en nombre")
-                else:
-                    print(f"      ⚠️  Moins de 3 colonnes trouvées ({len(cells)})")
-                    
-        except Exception as e:
-            print(f"      ⚠️  Erreur validation positions: {e}")
-            # On continue quand même
+                print(f"      ⚠️  Moins de 3 colonnes dans la 1re ligne ({len(_cells)})")
         
         # Attendre que l'overlay de blocage disparaisse après l'upload
         print("\n   ⏳ Attente de la fin du traitement de l'upload...")
         try:
-            # Attendre que le blocker disparaisse (devient invisible ou hidden)
-            wait.until(
-                EC.invisibility_of_element_located((By.CSS_SELECTOR, "div.ui-blockui"))
-            )
-            print("      ✓ Traitement terminé")
-            hp.sleep(1)  # Petite pause supplémentaire pour la stabilité
+            _blocker_gone = wait_for_ui_blocker_disappear(driver, timeout=20)
+            if _blocker_gone:
+                print("      ✓ Traitement terminé")
+                hp.sleep(1)  # Petite pause supplémentaire pour la stabilité
+            elif f5_challenge_seen():
+                # Défi F5 ASM : le voile BlockUI ne partira jamais sur cette page → même
+                # traitement que pour l'ED : rechargement complet (script TSPD), le DUM
+                # sera retenté depuis l'accueil (aucune déclaration n'est encore validée).
+                print("      🧩 Défi JavaScript F5 ASM pendant le traitement de l'upload "
+                      f"(support ID {f5_challenge_support_id() or '?'}) — rechargement complet...")
+                try:
+                    solve_f5_challenge_by_reload(driver)
+                except hp.BadrBlocked:
+                    raise
+                except Exception as f5_err:
+                    print(f"      ⚠️  Rechargement après défi F5: {f5_err}")
+                return False
+            else:
+                print("      ⚠️  Voile BlockUI toujours visible après 20 s — poursuite (diagnostic ci-dessus)")
+        except hp.BadrBlocked:
+            raise
         except Exception as e:
             print(f"      ⚠️  Timeout attente blocker (peut être déjà disparu): {e}")
             # Continuer quand même
@@ -16188,7 +16553,7 @@ if __name__ == "__main__":
                             # GUI mode: use provided selection
                             if selected_lta_indices == "all":
                                 print("\n✓ Mode GUI: Traitement de TOUS les LTAs")
-                                s = lta_folders
+                                folders_to_process = lta_folders
                             elif isinstance(selected_lta_indices, list):
                                 print(f"\n✓ Mode GUI: Traitement de {len(selected_lta_indices)} LTA(s) sélectionné(s)")
                                 folders_to_process = [lta_folders[i] for i in selected_lta_indices if 0 <= i < len(lta_folders)]
