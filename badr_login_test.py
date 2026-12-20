@@ -16346,6 +16346,15 @@ if __name__ == "__main__":
     profile_path, debug_port = start_fresh_edge()
     
     if profile_path and debug_port:
+        # Pré-connexion CDP brut AVANT d'attacher msedgedriver : quand le driver est attaché,
+        # l'ASM F5 refuse le POST de connexion (le clic « Connexion » reste sans effet sur
+        # hab_login.xhtml — runs GUI 22:30/22:32). Le même POST passe en CDP brut (vérifié 22:38).
+        _cdp_prelogin = False
+        try:
+            import badr_cdp_login
+            _cdp_prelogin = bool(badr_cdp_login.prelogin(debug_port, BADR_PASSWORD))
+        except Exception as _cdp_err:
+            print(f"⚠️  Pré-connexion CDP ignorée: {_cdp_err}")
         # Se connecter avec Selenium
         driver = connect_to_edge(debug_port)
         
@@ -16357,8 +16366,30 @@ if __name__ == "__main__":
                     hs.install(driver, debug_port)
                 except Exception as _hs_err:
                     print(f"⚠️  human_stealth non installé: {_hs_err}")
-            # CONNEXION: Naviguer et se connecter
-            if navigate_and_login(driver):
+            # Pré-connexion CDP: se placer sur l'onglet BADR (sinon Edge « Nouvel onglet » peut
+            # être la fenêtre courante → « no such window: target window already closed »).
+            if _cdp_prelogin:
+                try:
+                    for _wh in driver.window_handles:
+                        driver.switch_to.window(_wh)
+                        if 'douane.gov.ma' in (driver.current_url or ''):
+                            break
+                except Exception:
+                    pass
+            # CONNEXION: session déjà ouverte par la pré-connexion CDP, sinon flux normal
+            _login_ok = False
+            if _cdp_prelogin:
+                try:
+                    _st_cdp, _u_cdp = _badr_page_state(driver)
+                except Exception:
+                    _st_cdp, _u_cdp = 'unknown', ''
+                if _st_cdp == 'home':
+                    print(f"✓ Session BADR active (pré-connexion CDP) → {_u_cdp}")
+                    hp.sleep(1.5)
+                    _login_ok = True
+            if not _login_ok:
+                _login_ok = navigate_and_login(driver)
+            if _login_ok:
                 print("\n" + "="*70)
                 print("✓ CONNEXION: Authentification réussie!")
                 print("="*70)

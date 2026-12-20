@@ -4,6 +4,7 @@
 # But include these essential files and folders
 !.gitignore
 !badr_login_test.py
+!badr_cdp_login.py
 !script_all_fuzy_match.py
 !human_pacing.py
 !human_stealth.py
