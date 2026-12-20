@@ -21,6 +21,7 @@ d'environnement PACING_<NOM> (ex: PACING_MAX_ACTIONS_PER_MINUTE=6) ou le fichier
 Simulation sans toucher BADR:
     python human_pacing.py --dry-run
 """
+import contextlib
 import csv
 import json
 import os
@@ -230,6 +231,47 @@ def block_cooldown_remaining():
         return max(0, int((until - datetime.now()).total_seconds())), state
     except (OSError, ValueError, KeyError):
         return 0, None
+
+
+def is_sticky_login_rejection_reason(reason):
+    """Vrai si le blocage noté est la PAGE de refus F5 « Request Rejected » (rejet de navigation,
+    pas une réponse AJAX ni une erreur réseau). Ce rejet colle au cookie de session ASM du profil
+    d'automatisation : il se récupère en effaçant les cookies du profil, pas en attendant."""
+    r = str(reason or "").lower()
+    return r.startswith("page de refus du serveur") and ("rejected" in r)
+
+
+def clear_block_state():
+    """Efface l'état « bloqué » en mémoire et le fichier de pause (récupération explicite)."""
+    _blocked["reason"] = None
+    try:
+        os.remove(STATE_FILE)
+    except OSError:
+        pass
+
+
+def is_f5_rejection_text(text):
+    """Vrai si le texte (titre + corps, en minuscules) est la page de refus F5 ASM."""
+    t = (text or "").lower()
+    return ("request rejected" in t) or ("requested url was rejected" in t)
+
+
+# Tolérance ciblée : pendant la navigation d'ouverture de session, la page de refus F5
+# « Request Rejected » (cookie de session ASM collant du profil d'automatisation) n'arrête pas
+# le run — navigate_and_login la détecte, efface les cookies du profil et recharge la page.
+_block_tolerance = {"f5_rejection": False}
+
+
+@contextlib.contextmanager
+def tolerate_f5_rejection():
+    """Contexte : une page F5 « Request Rejected » rencontrée pendant cette navigation est
+    laissée à l'appelant (récupération « cookie ASM collant »), sans report_block."""
+    prev = _block_tolerance["f5_rejection"]
+    _block_tolerance["f5_rejection"] = True
+    try:
+        yield
+    finally:
+        _block_tolerance["f5_rejection"] = prev
 
 
 def _check_exception(err):
@@ -496,7 +538,12 @@ def check_page(driver):
             report_block(f"Page d'erreur réseau {code or ''} sur {title or url}".strip())
     text = f"{title} {body}".lower()
     if body and any(w in text for w in _HTTP_BLOCK_WORDS):
-        report_block(f"Page de refus du serveur: {title[:80]}")
+        if _block_tolerance["f5_rejection"] and is_f5_rejection_text(text):
+            # Navigation d'ouverture de session : page F5 « Request Rejected » (cookie de
+            # session ASM collant) → laissée à navigate_and_login (nettoyage + rechargement).
+            pass
+        else:
+            report_block(f"Page de refus du serveur: {title[:80]}")
     if int(info.get("net") or 0) >= 3:
         report_block("3 requêtes AJAX de suite refusées (connexion coupée / 403 / 429)")
     if int(info.get("f5") or 0) > 0:
@@ -667,10 +714,20 @@ def startup_guard():
     ou si un autre bot BADR tourne déjà."""
     remaining, state = block_cooldown_remaining()
     if remaining > 0 and CFG["block_cooldown_min"] > 0:
-        print("\n🛑 Démarrage refusé: BADR nous a bloqués récemment.")
-        print(f"   Blocage noté le {state.get('blocked_at')} — {state.get('reason')}")
-        print(f"   Réessayez après {state.get('retry_after')} (encore {remaining // 60 + 1} min).")
-        sys.exit(2)
+        reason = str((state or {}).get("reason") or "")
+        if is_sticky_login_rejection_reason(reason):
+            # Page de refus F5 « Request Rejected » à la connexion : cookie de session ASM
+            # collant du profil d'automatisation — attendre n'y changerait rien. Au démarrage,
+            # navigate_and_login efface les cookies du profil et recharge la page de connexion.
+            print("\nℹ️  Blocage précédent = page F5 « Request Rejected » à la connexion (cookie de session ASM).")
+            print("   La pause n'aiderait pas : les cookies du profil d'automatisation vont être effacés")
+            print("   et la page de connexion rechargée automatiquement (une seule tentative).")
+            clear_block_state()
+        else:
+            print("\n🛑 Démarrage refusé: BADR nous a bloqués récemment.")
+            print(f"   Blocage noté le {state.get('blocked_at')} — {state.get('reason')}")
+            print(f"   Réessayez après {state.get('retry_after')} (encore {remaining // 60 + 1} min).")
+            sys.exit(2)
     if not acquire_run_lock():
         print("\n🛑 Un autre bot BADR tourne déjà (Phase 1 ou Phase 2 sur ce PC / ce réseau).")
         print("   Un seul à la fois: attendez qu'il se termine puis relancez.")

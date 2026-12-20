@@ -784,6 +784,93 @@ def _wait_after_session_link_click(driver, timeout):
     return 'timeout'
 
 
+_F5_REJECT_MAX_HTML = 60000   # la page de refus F5 ASM est minuscule (quelques centaines d'octets)
+
+
+def _f5_rejected_page(driver):
+    """Détecte la page de refus F5 ASM « Request Rejected » (ex. page de connexion à l'ouverture).
+    Retourne (rejetee: bool, support_id: str, titre: str)."""
+    title = ''
+    html = ''
+    try:
+        title = driver.title or ''
+    except Exception:
+        pass
+    try:
+        html = driver.page_source or ''
+    except Exception:
+        pass
+    low = (title + ' ' + html).lower()
+    rejected = ('request rejected' in low) or ('requested url was rejected' in low)
+    if rejected and len(html) > _F5_REJECT_MAX_HTML:
+        rejected = False   # grande page de l'application, pas la page de refus F5
+    sid = ''
+    if rejected:
+        m = re.search(r'support\s*id\s*is\s*:?\s*(\d{5,})', html + ' ' + title, re.I)
+        if m:
+            sid = m.group(1)
+    return rejected, sid, title
+
+
+def _clear_automation_profile_cookies(driver):
+    """Efface les cookies du navigateur d'automatisation (profil dédié badr_edge_profile).
+    Remède au rejet F5 « Request Rejected » collant à la session ASM (cookies TSPD/TS).
+    Retourne (ok: bool, methode: str, nb_cookies_douane_avant: int|None) — aucune valeur lue."""
+    avant = None
+    try:
+        _all = driver.execute_cdp_cmd("Network.getAllCookies", {}) or {}
+        avant = sum(1 for c in (_all.get("cookies") or [])
+                    if "douane.gov.ma" in str(c.get("domain") or ""))
+    except Exception:
+        avant = None
+    try:
+        driver.execute_cdp_cmd("Network.clearBrowserCookies", {})
+        return True, "CDP Network.clearBrowserCookies", avant
+    except Exception:
+        pass
+    try:
+        driver.delete_all_cookies()
+        return True, "delete_all_cookies()", avant
+    except Exception as e:
+        return False, f"échec ({e})", avant
+
+
+def _recover_from_sticky_f5_rejection(driver):
+    """Rejet F5 « Request Rejected » à l'ouverture de session : le cookie de session ASM du
+    profil d'automatisation est « collant » (même IP, un contexte sans cookie charge la page
+    normalement — vérifié le 20/12). On efface les cookies du profil puis on recharge UNE fois
+    la page de connexion. Retourne True si la page est chargée sans rejet."""
+    rej, sid, title = _f5_rejected_page(driver)
+    if not rej:
+        return False
+    print(f"\n↩️  Page de refus F5 « {title or 'Request Rejected'} » à l'ouverture "
+          f"(support ID {sid or '?'}) — cookie de session ASM du profil d'automatisation.")
+    print("   → suppression des cookies du profil d'automatisation puis rechargement de la page de connexion...")
+    hp.sleep(1.0)
+    ok, methode, avant = _clear_automation_profile_cookies(driver)
+    if not ok:
+        print(f"   ❌ Nettoyage des cookies impossible: {methode}")
+        return False
+    print(f"   ✓ Cookies du profil effacés ({methode}"
+          + (f", {avant} cookie(s) douane.gov.ma avant" if avant is not None else "") + ")")
+    hp.sleep(0.8)
+    try:
+        with hp.tolerate_f5_rejection():
+            driver.get("https://badr.douane.gov.ma:40444/badr/Login")
+    except hp.BadrBlocked:
+        raise
+    except Exception as e:
+        print(f"   ❌ Rechargement de la page de connexion impossible: {e}")
+        return False
+    rej2, sid2, title2 = _f5_rejected_page(driver)
+    if rej2:
+        print(f"   ❌ Toujours « Request Rejected » après nettoyage des cookies (support ID {sid2 or '?'}) — arrêt.")
+        hp.report_block(f"Page de refus du serveur: {title2[:80] or 'request rejected'}")
+        return False
+    print("   ✓ Page de connexion rechargée sans rejet F5.")
+    return True
+
+
 def navigate_and_login(driver):
     """Navigue vers le site et effectue la connexion"""
     try:
@@ -796,9 +883,11 @@ def navigate_and_login(driver):
         
         print("🌐 Navigation vers le site BADR...")
         try:
-            driver.get("https://badr.douane.gov.ma:40444/badr/Login")
-            print("✓ Navigation réussie !")
-            print(f"📄 Titre: {driver.title}")
+            # Page de refus F5 « Request Rejected » tolérée le temps de CETTE navigation :
+            # elle vient du cookie de session ASM « collant » du profil d'automatisation et se
+            # récupère en effaçant les cookies du profil (ci-dessous), pas en arrêtant le run.
+            with hp.tolerate_f5_rejection():
+                driver.get("https://badr.douane.gov.ma:40444/badr/Login")
         except Exception as e:
             # Vérifier si la fenêtre est toujours ouverte
             try:
@@ -808,6 +897,15 @@ def navigate_and_login(driver):
             except:
                 print(f"❌ Erreur lors de la connexion: Message: no such window: target window already closed")
                 return False
+        # Rejet F5 « Request Rejected » à l'ouverture : cookie de session ASM collant du profil
+        # d'automatisation (pas une exclusion d'IP) → cookies du profil effacés, page rechargée.
+        _f5_rej, _f5_sid, _f5_title = _f5_rejected_page(driver)
+        if _f5_rej:
+            if not _recover_from_sticky_f5_rejection(driver):
+                print("❌ Page de connexion BADR inaccessible (rejet F5).")
+                return False
+        print("✓ Navigation réussie !")
+        print(f"📄 Titre: {driver.title}")
         
         # Profil persistant: si la session BADR est encore active, le serveur redirige vers
         # l'accueil authentifié (iframeMenu présent, pas de formulaire de connexion).
@@ -2452,7 +2550,11 @@ def add_ed_lot(driver, wait, lot_reference, p, p_brut, marque):
     _safe_click(driver, wait.until(EC.element_to_be_clickable(
         (By.ID, "mainTab:detailLot:entete_section_form:btn_confirmer_lot"))))
     print("         ✓ En-tête lot validé")
-    hp.sleep(4)
+    _f5_wait_until = time.time() + 4.0
+    while time.time() < _f5_wait_until:
+        hp.sleep(0.5)
+        if _f5_challenge_probe(driver):
+            raise Exception("Lot creation error")
     _settle(driver)
 
     _safe_click(driver, wait.until(EC.element_to_be_clickable((By.XPATH, "//button[contains(@name, 'btn_new_ligne')]"))))
@@ -4634,10 +4736,23 @@ def wait_for_ui_blocker_disappear(driver, timeout=10):
         bool: True si blocker disparu, False si timeout
     """
     start_time = time.time()
+    last_chal_probe = 0.0
     while True:
         blockers = _visible_blockers(driver)
         if not blockers:
             return True
+        # Défi JS F5 ASM en réponse AJAX : le voile ne partira jamais → inutile d'attendre
+        # le timeout, on le signale dès ~1 s d'attente (puis sonde toutes les ~1 s).
+        _now = time.time()
+        if _now - start_time >= 1.0 and _now - last_chal_probe >= 1.0:
+            last_chal_probe = _now
+            try:
+                if _f5_challenge_probe(driver):
+                    return False
+            except hp.BadrBlocked:
+                raise
+            except Exception:
+                pass
         if time.time() - start_time >= timeout:
             # Diagnostic : voile encore là après le délai — le serveur BADR travaille-t-il
             # encore (XHR en cours) ou le voile est-il resté bloqué sans requête ?
@@ -5026,6 +5141,29 @@ def _challenge_from_diag(diag):
     return None
 
 
+def _f5_challenge_probe(driver):
+    """Sonde IMMÉDIATE du défi JS F5 ASM (sans attendre le timeout du voile BlockUI) :
+    si l'une des deux dernières réponses XHR est la page « Please enable JavaScript… »,
+    pose _F5_CHAL (seen/sid) et retourne True ; sinon False."""
+    if f5_challenge_seen():
+        return True
+    try:
+        diag = _stuck_diag(driver)
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        return False
+    sid = _challenge_from_diag(diag)
+    if sid is None:
+        return False
+    _F5_CHAL['seen'] = True
+    _F5_CHAL['sid'] = sid
+    print(f"      🧩 DÉFI JavaScript F5 ASM en réponse AJAX — page « Please enable JavaScript… » "
+          f"(support ID {sid or '?'})")
+    print("         → résolu uniquement par un rechargement complet de la page (script TSPD)")
+    return True
+
+
 def solve_f5_challenge_by_reload(driver, timeout=45):
     """Résout le défi JS F5 ASM en rechargeant la page d'accueil (document complet):
     le script /TSPD/…?type=10 s'exécute, pose le cookie et réaffiche l'application.
@@ -5100,6 +5238,7 @@ def _wait_save_ajax_complete(driver, timeout=25.0, start_timeout=3.0):
     if not saw_busy:
         return False, False
     quiet_since = None
+    last_chal_probe = 0.0
     while True:
         try:
             busy = bool(_visible_blockers(driver)) or _ajax_inflight(driver) > 0
@@ -5107,6 +5246,17 @@ def _wait_save_ajax_complete(driver, timeout=25.0, start_timeout=3.0):
             raise
         except Exception:
             busy = False
+        if busy and time.time() - last_chal_probe >= 1.0:
+            last_chal_probe = time.time()
+            try:
+                if _f5_challenge_probe(driver):
+                    # Défi F5 ASM en réponse au SAUVEGARDER : le voile reste coincé, la
+                    # sauvegarde n'aboutira pas → sortie immédiate (l'appelant voit le drapeau).
+                    return False, True
+            except hp.BadrBlocked:
+                raise
+            except Exception:
+                pass
         now = time.time()
         if busy:
             quiet_since = None
@@ -8759,8 +8909,13 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                             print(f"      ✓ En-tête lot validé")
                             
                             # Attendre que la validation soit traitée et que la page soit prête
+                            # (sonde le défi F5 ASM toutes les ~0,5 s : sortie en ~1 s si défi)
                             print(f"      ⏳ Attente du traitement de la validation...")
-                            hp.sleep(4)  # Augmenté à 4 secondes
+                            _f5_wait_until = time.time() + 4.0
+                            while time.time() < _f5_wait_until:
+                                hp.sleep(0.5)
+                                if _f5_challenge_probe(driver):
+                                    raise Exception("Lot creation error")
                             
                             # Attendre que le blocker UI disparaisse si présent
                             try:
@@ -8770,6 +8925,10 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                 print(f"      ✓ Validation traitée")
                             except:
                                 pass  # Pas de blocker, continuer
+                            # Défi F5 ASM dans la réponse AJAX de « Valider » : le bouton
+                            # « Nouveau » ligne ne sera jamais rendu → sortie immédiate du lot.
+                            if _f5_challenge_probe(driver):
+                                raise Exception("Lot creation error")
                             
                         except Exception as e:
                             print(f"      ❌ Erreur validation en-tête lot: {e}")
@@ -10609,7 +10768,11 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         print(f"      ✓ En-tête lot validé")
                         
                         print(f"      ⏳ Attente du traitement de la validation...")
-                        hp.sleep(4)
+                        _f5_wait_until = time.time() + 4.0
+                        while time.time() < _f5_wait_until:
+                            hp.sleep(0.5)
+                            if _f5_challenge_probe(driver):
+                                raise Exception("Validation error")
                         
                         try:
                             WebDriverWait(driver, 5).until(
@@ -10618,6 +10781,9 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                             print(f"      ✓ Validation traitée")
                         except:
                             pass
+                        # Défi F5 ASM dans la réponse AJAX de « Valider » : sortie immédiate du lot.
+                        if _f5_challenge_probe(driver):
+                            raise Exception("Validation error")
                         
                     except Exception as e:
                         print(f"      ❌ Erreur validation en-tête lot: {e}")
