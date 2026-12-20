@@ -75,7 +75,7 @@ DEFAULTS = {
     "backoff_s": [10, 30, 60],
     "backoff_jitter": 0.2,
     # Blocage détecté: plus aucune action BADR pendant au moins N minutes
-    "block_cooldown_min": 45,
+    "block_cooldown_min": 0,   # 0 = aucune pause imposée au redémarrage après un blocage
     # Verrou "un seul bot BADR à la fois" (dossier partagé possible pour plusieurs PCs)
     "lock_dir": "",
     # Journal horodaté de chaque action BADR
@@ -193,20 +193,25 @@ def report_block(reason):
     if _blocked["reason"]:
         raise BadrBlocked(_blocked["reason"])
     _blocked["reason"] = reason
-    until = datetime.now() + timedelta(minutes=CFG["block_cooldown_min"])
-    try:
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump({"blocked_at": _now_text(), "reason": reason,
-                       "retry_after": until.strftime("%Y-%m-%d %H:%M:%S")}, f, indent=2, ensure_ascii=False)
-    except OSError:
-        pass
+    cooldown = CFG["block_cooldown_min"]
+    until = datetime.now() + timedelta(minutes=cooldown)
+    if cooldown > 0:
+        try:
+            with open(STATE_FILE, "w", encoding="utf-8") as f:
+                json.dump({"blocked_at": _now_text(), "reason": reason,
+                           "retry_after": until.strftime("%Y-%m-%d %H:%M:%S")}, f, indent=2, ensure_ascii=False)
+        except OSError:
+            pass
     log_action("BLOCKED", reason)
     print("\n" + "!" * 70)
-    print("🛑 BADR SEMBLE NOUS BLOQUER — ARRÊT IMMÉDIAT DE TOUTE ACTIVITÉ BADR")
+    print("🛑 BADR SEMBLE NOUS BLOQUER — ARRÊT DE CETTE EXÉCUTION")
     print(f"   Heure : {_now_text()}")
     print(f"   Signe : {reason}")
-    print(f"   Aucune nouvelle tentative avant {until.strftime('%H:%M')} "
-          f"(pause de {CFG['block_cooldown_min']} min). Ne relancez pas avant.")
+    if cooldown > 0:
+        print(f"   Aucune nouvelle tentative avant {until.strftime('%H:%M')} "
+              f"(pause de {cooldown} min). Ne relancez pas avant.")
+    else:
+        print("   Vous pouvez relancer quand vous voulez (aucune pause imposée).")
     print("!" * 70 + "\n", flush=True)
     raise BadrBlocked(reason)
 
@@ -239,23 +244,156 @@ var t = (document.title || '').toLowerCase(), u = String(location.href || '');
 var body = '';
 if (u.indexOf('-error:') >= 0 || /403|429|forbidden|too many|rejected|denied|refus/.test(t))
     body = (document.body ? document.body.innerText : '').slice(0, 3000);
-return {url: u, title: t, body: body, net: window.__badrNetFails || 0};
+var t50 = 0, tnet = 0;
+try { if (window.top && window.top !== window) { t50 = window.top.__badrF5 || 0; tnet = window.top.__badrNetFails || 0; } } catch (e) {}
+return {url: u, title: t, body: body, net: (window.__badrNetFails || 0) + tnet, f5: (window.__badrF5 || 0) + t50};
 """
 
 _NET_HOOK_JS = """
+function __badrSrc(b) {
+  /* Paramètres JSF utiles (source / execute / render / onglet), SANS le ViewState :
+     dit quel composant a émis la requête refusée par F5. */
+  try {
+    if (typeof b !== 'string' || b.length > 400000) return '';
+    var g = function (k) {
+      var m = b.match(new RegExp('(?:^|&)' + k.replace(/[.$]/g, '\\\\$&') + '=([^&]*)'));
+      return m ? decodeURIComponent(m[1].replace(/\\+/g, ' ')) : '';
+    };
+    var o = [], s;
+    s = g('javax.faces.source'); if (s) o.push('source=' + s);
+    s = g('javax.faces.partial.execute'); if (s) o.push('exec=' + s);
+    s = g('javax.faces.partial.render'); if (s) o.push('render=' + s);
+    s = g('idClickedTab'); if (s) o.push('tab=' + s);
+    s = g('mainTab_activeIndex'); if (s) o.push('idx=' + s);
+    /* 260 et non 160 : avec changerSectionTagId2 (source+exec+render = 160 pile), le
+       champ tab= (onglet réellement cliqué) était coupé par l'ancienne limite. */
+    return o.join(' ').slice(0, 260);
+  } catch (e) { return ''; }
+}
 if (!window.__badrNetHook) {
-  window.__badrNetHook = true; window.__badrNetFails = 0;
+  window.__badrNetHook = true; window.__badrNetFails = 0; window.__badrF5 = 0; window.__badrInFlight = 0;
+  window.__badrXhr = window.__badrXhr || [];
+  var _open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (m, u) {
+    try { this.__bm = String(m || 'GET').toUpperCase(); this.__bu = String(u || ''); } catch (e) {}
+    return _open.apply(this, arguments);
+  };
   var send = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function () {
-    var x = this;
+    var x = this, t0 = Date.now(), bi = '';
+    try { bi = __badrSrc(arguments[0]); } catch (e) {}
+    window.__badrInFlight = (window.__badrInFlight || 0) + 1;
     x.addEventListener('loadend', function () {
+      window.__badrInFlight = Math.max(0, (window.__badrInFlight || 1) - 1);
+      /* Journal (anneau) des 100 dernières XHR : sert à identifier LA requête refusée
+         par F5 (méthode, URL, statut, durée, taille) et à voir celles qui précèdent. */
+      var e = {t: t0, d: Date.now() - t0, m: x.__bm || 'GET', u: String(x.__bu || '').slice(0, 180),
+               s: x.status, n: 0, f5: 0};
+      if (bi) { e.bi = bi; }
+      try {
+        if (x.responseType === '' || x.responseType === 'text') {
+          var t = x.responseText || '';
+          e.n = t.length;
+          if (t.length < 6000 && (t.indexOf('Request Rejected') >= 0 || t.indexOf('requested URL was rejected') >= 0)) {
+            window.__badrF5 = (window.__badrF5 || 0) + 1;
+            e.f5 = 1; e.snip = t.slice(0, 120);
+            try { var msid = t.match(/support ID is:?\\s*([0-9]+)/i); if (msid) { e.sid = msid[1]; } } catch (e3) {}
+          }
+        }
+      } catch (er) {}
       if (x.status === 0 || x.status === 403 || x.status === 429) { window.__badrNetFails++; }
       else if (x.status >= 200 && x.status < 400) { window.__badrNetFails = 0; }
+      try {
+        window.__badrXhr.push(e);
+        while (window.__badrXhr.length > 100) { window.__badrXhr.shift(); }
+      } catch (er) {}
     });
     return send.apply(this, arguments);
   };
 }
+/* Même journal pour le document RACINE (hab_index.xhtml) : ses requêtes (menu, viewBlock,
+   session) ne passent pas par le cadre de la déclaration et restaient invisibles. */
+try {
+  if (window.top && window.top !== window && window.top.document && !window.top.__badrNetHook) {
+    var TW = window.top;
+    TW.__badrNetHook = true; TW.__badrNetFails = 0; TW.__badrF5 = 0; TW.__badrInFlight = 0;
+    TW.__badrXhr = TW.__badrXhr || [];
+    var tOpen = TW.XMLHttpRequest.prototype.open;
+    TW.XMLHttpRequest.prototype.open = function (m, u) {
+      try { this.__bm = String(m || 'GET').toUpperCase(); this.__bu = String(u || ''); } catch (e) {}
+      return tOpen.apply(this, arguments);
+    };
+    var tSend = TW.XMLHttpRequest.prototype.send;
+    TW.XMLHttpRequest.prototype.send = function () {
+      var x = this, t0 = Date.now(), bi = '';
+      try { bi = __badrSrc(arguments[0]); } catch (e) {}
+      TW.__badrInFlight = (TW.__badrInFlight || 0) + 1;
+      x.addEventListener('loadend', function () {
+        TW.__badrInFlight = Math.max(0, (TW.__badrInFlight || 1) - 1);
+        var e = {t: t0, d: Date.now() - t0, m: x.__bm || 'GET', u: String(x.__bu || '').slice(0, 180),
+                 s: x.status, n: 0, f5: 0, top: 1};
+        if (bi) { e.bi = bi; }
+        try {
+          if (x.responseType === '' || x.responseType === 'text') {
+            var t = x.responseText || '';
+            e.n = t.length;
+            if (t.length < 6000 && (t.indexOf('Request Rejected') >= 0 || t.indexOf('requested URL was rejected') >= 0)) {
+              TW.__badrF5 = (TW.__badrF5 || 0) + 1; e.f5 = 1; e.snip = t.slice(0, 120);
+              try { var tsid = t.match(/support ID is:?\\s*([0-9]+)/i); if (tsid) { e.sid = tsid[1]; } } catch (e3) {}
+            }
+          }
+        } catch (er) {}
+        try {
+          TW.__badrXhr.push(e);
+          while (TW.__badrXhr.length > 100) { TW.__badrXhr.shift(); }
+        } catch (er) {}
+      });
+      return tSend.apply(this, arguments);
+    };
+  }
+} catch (e) {}
 """
+
+
+def _f5_evidence(driver):
+    """Réponse AJAX rejetée par F5 : résume LA requête fautive et archive les dernières XHR
+    (logs/badr_f5_evidence_*.json) pour diagnostiquer le déclencheur côté serveur."""
+    suffix = ""
+    data = {}
+    try:
+        raw = _ORIG["execute_script"](
+            driver,
+            "var o={u:String(location.href||''),x:window.__badrXhr||[]};"
+            "try{if(window.top&&window.top!==window)o.t=window.top.__badrXhr||[];}catch(e){}"
+            "return JSON.stringify(o);")
+        data = json.loads(raw) if isinstance(raw, str) and raw else {}
+    except Exception:
+        return ""
+    xs = list(data.get("x") or [])
+    xt = data.get("t") or []
+    if xt:
+        xs = sorted(xs + list(xt), key=lambda e: (e.get("t") or 0) if isinstance(e, dict) else 0)[-150:]
+    bad = [e for e in xs if isinstance(e, dict) and e.get("f5")]
+    if bad:
+        b = bad[-1]
+        u = str(b.get("u", ""))
+        try:
+            u = "/" + u.split("://", 1)[1].split("/", 1)[1]
+        except Exception:
+            pass
+        suffix = f" — XHR refusée: {b.get('m', '?')} {u[:90]} (statut {b.get('s')}, {b.get('d')} ms)"
+        if b.get("sid"):
+            suffix += f" [support ID F5: {b.get('sid')}]"
+    try:
+        folder = os.path.join(_HERE, CFG["log_dir"])
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"badr_f5_evidence_{datetime.now():%Y-%m-%d_%H%M%S}.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"at": _now_text(), "page": data.get("u", ""), "xhr": xs}, f, indent=1, ensure_ascii=False)
+        suffix += f" [dernières requêtes: logs/{os.path.basename(path)}]"
+    except OSError:
+        pass
+    return suffix
 
 
 def check_page(driver):
@@ -278,6 +416,8 @@ def check_page(driver):
         report_block(f"Page de refus du serveur: {title[:80]}")
     if int(info.get("net") or 0) >= 3:
         report_block("3 requêtes AJAX de suite refusées (connexion coupée / 403 / 429)")
+    if int(info.get("f5") or 0) > 0:
+        report_block("Réponse AJAX = page de refus F5 « Request Rejected »" + _f5_evidence(driver))
     try:
         _ORIG["execute_script"](driver, _NET_HOOK_JS)
     except Exception:
@@ -443,7 +583,7 @@ def startup_guard():
     """À appeler avant d'ouvrir BADR: refuse de démarrer pendant la pause après un blocage,
     ou si un autre bot BADR tourne déjà."""
     remaining, state = block_cooldown_remaining()
-    if remaining > 0:
+    if remaining > 0 and CFG["block_cooldown_min"] > 0:
         print("\n🛑 Démarrage refusé: BADR nous a bloqués récemment.")
         print(f"   Blocage noté le {state.get('blocked_at')} — {state.get('reason')}")
         print(f"   Réessayez après {state.get('retry_after')} (encore {remaining // 60 + 1} min).")

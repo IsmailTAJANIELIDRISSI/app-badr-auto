@@ -26,7 +26,7 @@
     60
   ],
   "backoff_jitter": 0.2,
-  "block_cooldown_min": 45,
+  "block_cooldown_min": 0,
   "lock_dir": "",
   "log_dir": "logs"
 }

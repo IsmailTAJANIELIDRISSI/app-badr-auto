@@ -21,6 +21,11 @@ from dotenv import load_dotenv
 import json
 import psutil
 import human_pacing as hp  # rythme humain + garde-fous BADR (une seule source pour toutes les pauses)
+try:  # couche furtive: souris/clavier CDP humains, cdc_* masqués, upload via dialogue natif, JS humains
+    import human_stealth as hs
+except Exception as _hs_import_err:  # ne doit jamais empêcher le script de démarrer
+    hs = None
+    print(f"⚠️  human_stealth indisponible ({_hs_import_err}) — Selenium standard utilisé")
 
 # Import file_utils for partial LTA configuration
 try:
@@ -154,6 +159,27 @@ def get_fresh_profile_path():
     profile_path = os.path.join(os.environ['TEMP'], profile_name)
     return profile_path
 
+# Profil Edge persistant: garde les cookies BADR (TSPD_101, BIGipServer~*, JSESSIONID) et l'empreinte
+# du navigateur entre les runs, comme un vrai poste utilisateur.
+#   BADR_FRESH_PROFILE=1  → ancien comportement (profil temporaire jetable à chaque run)
+#   BADR_PROFILE_DIR=...  → dossier de profil personnalisé
+def get_profile_path():
+    """Chemin du profil Edge utilisé par l'automatisation (persistant par défaut)."""
+    if os.getenv("BADR_FRESH_PROFILE", "").strip().lower() in ("1", "true", "yes", "oui"):
+        return get_fresh_profile_path()
+    custom = os.getenv("BADR_PROFILE_DIR", "").strip()
+    if custom:
+        return os.path.abspath(custom)
+    base = os.getenv("LOCALAPPDATA") or os.environ.get('TEMP', '.')
+    return os.path.join(base, "MedAfrica", "badr_edge_profile")
+
+def is_persistent_profile_path(path):
+    """Vrai si `path` est le profil persistant (à ne jamais supprimer)."""
+    try:
+        return os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(get_profile_path()))
+    except Exception:
+        return False
+
 def get_free_port():
     """Trouve un port libre pour le debugging"""
     import socket
@@ -163,28 +189,51 @@ def get_free_port():
         port = s.getsockname()[1]
     return port
 
+# Marqueurs des profils Edge créés par l'automatisation (jamais l'Edge personnel de l'utilisateur)
+_AUTOMATION_PROFILE_MARKERS = ("selenium_edge_temp_", "badr_edge_profile")
+_ACTIVE_PROFILE_PATH = None
+
+def _automation_edge_processes():
+    """Processus msedge appartenant à l'automatisation (profil dédié uniquement)."""
+    markers = list(_AUTOMATION_PROFILE_MARKERS)
+    if _ACTIVE_PROFILE_PATH:
+        markers.append(_ACTIVE_PROFILE_PATH.lower())
+        base = os.path.basename(_ACTIVE_PROFILE_PATH).lower()
+        if len(base) >= 8:
+            markers.append(base)
+    out = []
+    for p in psutil.process_iter(['pid', 'name', 'cmdline']):
+        try:
+            name = (p.info.get('name') or '').lower()
+            if 'msedge' not in name:
+                continue
+            cl = ' '.join(p.info.get('cmdline') or []).lower()
+            if any(m in cl for m in markers):
+                out.append(p)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return out
+
 def force_kill_edge_processes():
-    """Force la fermeture de tous les processus Edge avec vérification"""
+    """Ferme uniquement les Edge lancés par l'automatisation (profil dédié) : l'Edge personnel
+    de l'utilisateur et ses onglets ne sont plus jamais touchés."""
     try:
-        # Tuer tous les processus Edge
-        os.system("taskkill /F /IM msedge.exe >nul 2>&1")
-        hp.sleep(1)
-        
-        # Vérifier avec psutil que tous les processus sont terminés
         max_attempts = 5
+        edge_processes = _automation_edge_processes()
         for attempt in range(max_attempts):
-            edge_processes = [p for p in psutil.process_iter(['pid', 'name']) 
-                             if 'msedge' in p.info['name'].lower()]
             if not edge_processes:
                 break
-            if attempt < max_attempts - 1:
-                hp.sleep(1)
-                os.system("taskkill /F /IM msedge.exe >nul 2>&1")
-        
+            for p in edge_processes:
+                try:
+                    p.kill()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+            hp.sleep(1)
+            edge_processes = _automation_edge_processes()
         if edge_processes:
-            print(f"⚠️  {len(edge_processes)} processus Edge encore actifs après {max_attempts} tentatives")
+            print(f"⚠️  {len(edge_processes)} processus Edge d'automatisation encore actifs après {max_attempts} tentatives")
         else:
-            print("✓ Tous les processus Edge fermés")
+            print("✓ Processus Edge d'automatisation fermés (Edge personnel préservé)")
     except Exception as e:
         print(f"⚠️  Erreur lors de la fermeture des processus Edge: {e}")
 
@@ -433,14 +482,23 @@ def start_fresh_edge():
     else:
         edge_path = EDGE_PATH
     
-    print("🔄 Fermeture des instances Edge existantes...")
+    global _ACTIVE_PROFILE_PATH
+    print("🔄 Fermeture des instances Edge d'automatisation...")
     force_kill_edge_processes()
     hp.sleep(2)
     
     cleanup_old_profiles()
     
-    profile_path = get_fresh_profile_path()
-    print(f"📁 Nouveau profil: {os.path.basename(profile_path)}")
+    profile_path = get_profile_path()
+    _ACTIVE_PROFILE_PATH = profile_path
+    try:
+        os.makedirs(profile_path, exist_ok=True)
+    except Exception:
+        pass
+    if is_persistent_profile_path(profile_path):
+        print(f"📁 Profil Edge persistant: {profile_path}")
+    else:
+        print(f"📁 Nouveau profil: {os.path.basename(profile_path)}")
     
     debug_port = get_free_port()
     print(f"🔌 Port de debug: {debug_port}")
@@ -472,6 +530,9 @@ def start_fresh_edge():
         "--disable-notifications",  # Désactive notifications système
         "--disable-infobars",  # Désactive barres d'information
         "--disable-extensions",  # Désactive extensions
+        "--start-maximized",  # Fenêtre plein écran comme un vrai poste de travail (viewport stable)
+        "--hide-crash-restore-bubble",  # Pas de bulle "Restaurer les pages" après un arrêt forcé
+        "--disable-session-crashed-bubble",
         # "--disable-web-security",  # Désactive sécurité web (pour automatisation)
     ]
     
@@ -596,6 +657,93 @@ def connect_to_edge(debug_port):
         print(f"❌ Erreur de connexion: {e}")
         return None
 
+# Marqueurs permettant de distinguer la page de connexion BADR de l'accueil authentifié.
+# Important: hab_login.xhtml vit SOUS /badr/views/... → une URL qui contient /badr/views
+# ne prouve JAMAIS qu'une session est active (c'est ce bug qui a fait sauter le login).
+_LOGIN_URL_MARKERS = ('/badr/login', 'hab_login')
+_LOGIN_FIELD_IDS = ('connexionForm:pwdConnexionId', 'connexionForm:login')
+_HOME_MARKER_IDS = ('iframeMenu',)
+
+
+def _badr_page_state(driver):
+    """État réel de la page BADR courante : ('login' | 'home' | 'unknown', url).
+
+    - 'login'   : formulaire de connexion présent (champ mot de passe / bouton Connexion)
+                  ou URL de connexion (…/badr/Login, …/hab_login.xhtml).
+    - 'home'    : session active — menu iframe présent (iframeMenu) et aucun formulaire
+                  de connexion (l'accueil authentifié contient <iframe id="iframeMenu">).
+    - 'unknown' : ni l'un ni l'autre (chargement, page intermédiaire, erreur…).
+    """
+    try:
+        driver.switch_to.default_content()
+    except Exception:
+        pass
+    try:
+        cur_url = driver.current_url or ''
+    except Exception:
+        cur_url = ''
+    url_l = cur_url.lower()
+
+    has_login_form = False
+    for fid in _LOGIN_FIELD_IDS:
+        try:
+            if driver.find_elements(By.ID, fid):
+                has_login_form = True
+                break
+        except Exception:
+            pass
+    has_menu = False
+    for mid in _HOME_MARKER_IDS:
+        try:
+            if driver.find_elements(By.ID, mid):
+                has_menu = True
+                break
+        except Exception:
+            pass
+
+    if has_login_form or any(m in url_l for m in _LOGIN_URL_MARKERS):
+        return 'login', cur_url
+    if has_menu or 'hab_index' in url_l:
+        return 'home', cur_url
+    return 'unknown', cur_url
+
+
+def _badr_login_error_text(driver):
+    """Texte d'erreur affiché sur la page de connexion (growl / messages PrimeFaces), si présent."""
+    chunks = []
+    try:
+        for el in driver.find_elements(
+                By.CSS_SELECTOR,
+                ".ui-growl-message, .ui-growl-title, .ui-message-error-detail, .ui-messages-error-summary"):
+            try:
+                txt = (el.text or '').strip()
+            except Exception:
+                txt = ''
+            if txt and txt not in chunks:
+                chunks.append(txt)
+    except Exception:
+        pass
+    return ' | '.join(chunks)[:300]
+
+
+def _wait_badr_login_outcome(driver, timeout):
+    """Après le clic Connexion : attend la redirection vers l'accueil (iframeMenu) ou
+    l'invite « session active » (connexionForm:sessionConnexionId).
+    Retourne 'home', 'session' ou 'timeout'."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        hp.sleep(0.75)
+        try:
+            if driver.find_elements(By.ID, "connexionForm:sessionConnexionId"):
+                return 'session'
+        except Exception:
+            pass
+        state, _url = _badr_page_state(driver)
+        if state == 'home':
+            return 'home'
+    return 'timeout'
+
+
 def navigate_and_login(driver):
     """Navigue vers le site et effectue la connexion"""
     try:
@@ -621,7 +769,21 @@ def navigate_and_login(driver):
                 print(f"❌ Erreur lors de la connexion: Message: no such window: target window already closed")
                 return False
         
-        wait = WebDriverWait(driver, 10)
+        # Profil persistant: si la session BADR est encore active, le serveur redirige vers
+        # l'accueil authentifié (iframeMenu présent, pas de formulaire de connexion).
+        # ⚠️ La page de connexion (hab_login.xhtml) vit AUSSI sous /badr/views : on ne se fie
+        # jamais à l'URL seule, sinon on saute la saisie du mot de passe et le clic Connexion.
+        _state, _cur_url = _badr_page_state(driver)
+        if _state == 'home':
+            print(f"✓ Session BADR déjà active (profil persistant) → {_cur_url}")
+            hp.sleep(1.5)
+            return True
+        if _state == 'login':
+            print(f"🔐 Page de connexion détectée ({_cur_url}) → authentification normale...")
+        else:
+            print(f"⚠️  Page BADR inattendue ({_cur_url or 'URL inconnue'}) → tentative d'authentification...")
+        
+        wait = WebDriverWait(driver, 12)
         
         # ÉTAPE 1: Entrer le mot de passe
         print("\n🔐 Saisie du mot de passe...")
@@ -631,9 +793,18 @@ def navigate_and_login(driver):
             print("   Veuillez ajouter BADR_PASSWORD=votre_mot_de_passe dans .env")
             return False
         
-        password_field = wait.until(
-            EC.presence_of_element_located((By.ID, "connexionForm:pwdConnexionId"))
-        )
+        try:
+            password_field = wait.until(
+                EC.presence_of_element_located((By.ID, "connexionForm:pwdConnexionId"))
+            )
+        except Exception:
+            # La page a peut-être fini de charger sur l'accueil (session finalement active).
+            _state2, _cur_url2 = _badr_page_state(driver)
+            if _state2 == 'home':
+                print(f"✓ Session BADR active → {_cur_url2}")
+                return True
+            print(f"❌ Formulaire de connexion introuvable sur {_cur_url2 or 'page inconnue'} — arrêt (pas de relance).")
+            return False
         
         # Vérifier si le champ contient déjà du texte (éviter doublon)
         current_value = password_field.get_attribute('value') or ''
@@ -652,15 +823,22 @@ def navigate_and_login(driver):
             password_field.send_keys(BADR_PASSWORD)
             print("✓ Mot de passe saisi")
         
-        # Vérifier que la valeur finale est correcte
+        # Vérifier que la valeur finale est correcte (la saisie peut être doublée par
+        # l'auto-remplissage Edge : on revérifie après CHAQUE correction, 3 essais max)
         final_value = password_field.get_attribute('value') or ''
-        if final_value != BADR_PASSWORD:
+        for _fix in range(3):
+            if final_value == BADR_PASSWORD:
+                break
             print(f"   ⚠️  ATTENTION: Valeur finale incorrecte (longueur: {len(final_value)} vs attendu: {len(BADR_PASSWORD)})")
-            # Dernière tentative de correction
             password_field.clear()
             hp.sleep(0.5)
             password_field.send_keys(BADR_PASSWORD)
-            print("   ✓ Correction appliquée")
+            hp.sleep(0.3)
+            final_value = password_field.get_attribute('value') or ''
+            print(f"   ✓ Correction appliquée (longueur: {len(final_value)})")
+        if final_value != BADR_PASSWORD:
+            print(f"   ❌ Mot de passe toujours incorrect après correction (longueur: {len(final_value)} vs attendu: {len(BADR_PASSWORD)}) — clic Connexion ANNULÉ.")
+            return False
         
         hp.sleep(1)
         
@@ -670,24 +848,40 @@ def navigate_and_login(driver):
             EC.element_to_be_clickable((By.ID, "connexionForm:login"))
         )
         login_button.click()
-        print("✓ Connexion cliquée - attente de redirection...")
-        hp.sleep(5)  # Attendre le chargement
-        
-        # ÉTAPE 3: Vérifier s'il y a une session active
-        print("\n🔍 Vérification session active...")
-        try:
-            # Chercher le lien de session active
-            session_link = driver.find_element(By.ID, "connexionForm:sessionConnexionId")
+        print("✓ Connexion cliquée - attente de la redirection...")
+
+        # ÉTAPE 3: Attendre la redirection vers l'accueil (iframeMenu) ou l'invite
+        # « session active » — on vérifie l'état réel de la page, jamais à l'aveugle.
+        outcome = _wait_badr_login_outcome(driver, 20)
+
+        if outcome == 'session':
             print("⚠️  Session active détectée!")
             print("🔄 Clic pour désactiver l'ancienne session...")
+            session_link = wait.until(
+                EC.element_to_be_clickable((By.ID, "connexionForm:sessionConnexionId"))
+            )
             session_link.click()
-            hp.sleep(5)
-            print("✓ Ancienne session désactivée, redirection vers accueil")
-        except Exception as e:
-            # Pas de session active, connexion normale
-            print("✓ Pas de session active, connexion directe")
-        
-        return True
+            print("✓ Ancienne session désactivée, attente de la redirection...")
+            outcome = _wait_badr_login_outcome(driver, 20)
+
+        if outcome == 'home':
+            _st, _u = _badr_page_state(driver)
+            print(f"✓ Connexion réussie → {_u}")
+            return True
+
+        # Toujours sur la page de connexion (ou page inattendue) → arrêt propre SANS relance :
+        # une navigation directe vers hab_index.xhtml sans session = rejet F5 « Request Rejected ».
+        _st, _u = _badr_page_state(driver)
+        if _st == 'login':
+            print("❌ Connexion NON aboutie: toujours sur le formulaire de connexion.")
+            _err = _badr_login_error_text(driver)
+            if _err:
+                print(f"   Message affiché: {_err}")
+            print("   → Aucune relance automatique (évite un rechargement de page et un blocage F5).")
+        else:
+            print(f"❌ Connexion NON vérifiée: page inattendue ({_u or 'URL inconnue'}).")
+            print("   → Aucune relance automatique.")
+        return False
         
     except Exception as e:
         print(f"❌ Erreur lors de la connexion: {e}")
@@ -3633,9 +3827,73 @@ def correct_blocage_weights(lta_folder_path, corrected_weight):
         traceback.print_exc()
         return False
 
+# Voiles PrimeFaces/BADR visibles dans le cadre COURANT et dans le document RACINE.
+# Pourquoi les deux : le BlockUI « Traitement en cours… » de hab_index.xhtml (widget
+# `viewBlock`, block=`layoutBodyScd`) est un enfant du document racine et couvre TOUTE
+# l'iframe de la déclaration ; les recherches Selenium dans le cadre ne le voyaient pas
+# (et is_displayed() ne tient compte ni de l'opacité d'un fadeIn/fadeOut ni du viewport).
+_BLOCKERS_JS = r"""
+function __badrBlkDesc(el) {
+  var cls = String(el.className || '').trim().split(/\s+/).slice(0, 3).join('.');
+  return (el.tagName || '').toLowerCase() + (el.id ? '#' + el.id : '') + (cls ? '.' + cls : '');
+}
+function __badrBlkScan(doc, where) {
+  var out = [];
+  if (!doc) return out;
+  var win = doc.defaultView || null;
+  if (!win) return out;
+  var sels = ['.ui-blockui', '.ui-blockui-content', '.ui-widget-overlay', "[id*='blocker']"];
+  var seen = [];
+  for (var i = 0; i < sels.length; i++) {
+    var els;
+    try { els = doc.querySelectorAll(sels[i]); } catch (e) { continue; }
+    for (var j = 0; j < els.length; j++) {
+      var el = els[j];
+      if (seen.indexOf(el) >= 0) continue;
+      seen.push(el);
+      try {
+        var cs = win.getComputedStyle(el);
+        if (!cs || cs.display === 'none' || cs.visibility === 'hidden') continue;
+        if (parseFloat(cs.opacity || '1') <= 0.05) continue;
+        var r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) continue;
+        var vw = win.innerWidth || 0, vh = win.innerHeight || 0;
+        if (r.right <= 0 || r.bottom <= 0 || (vw && r.left >= vw) || (vh && r.top >= vh)) continue;
+        out.push(where + ':' + __badrBlkDesc(el) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
+      } catch (e) {}
+    }
+  }
+  return out;
+}
+var res = [];
+try { res = res.concat(__badrBlkScan(document, 'cadre')); } catch (e) {}
+try {
+  if (window.top && window.top !== window && window.top.document) {
+    res = res.concat(__badrBlkScan(window.top.document, 'top'));
+  }
+} catch (e) {}
+return res;
+"""
+
+
+def _visible_blockers(driver):
+    """Liste des voiles visibles (BlockUI « Traitement en cours… », overlays) dans le cadre
+    courant ET dans le document racine. Liste vide = aucun voile."""
+    try:
+        res = driver.execute_script(_BLOCKERS_JS)
+        if isinstance(res, (list, tuple)):
+            return [str(x) for x in res]
+        return []
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        return []
+
+
 def wait_for_ui_blocker_disappear(driver, timeout=10):
     """
     Attend que le blocker UI (overlay) disparaisse avant de continuer.
+    Regarde le cadre courant ET le document racine (viewBlock « Traitement en cours… »).
     
     Args:
         driver: WebDriver Selenium
@@ -3644,44 +3902,22 @@ def wait_for_ui_blocker_disappear(driver, timeout=10):
     Returns:
         bool: True si blocker disparu, False si timeout
     """
-    try:
-        from selenium.webdriver.support import expected_conditions as EC
-        
-        # Chercher les éléments blocker communs dans BADR
-        blocker_selectors = [
-            "div.ui-blockui",
-            "div.ui-blockui-content",
-            "div[id*='blocker']",
-            "div.ui-widget-overlay"
-        ]
-        
-        start_time = time.time()
-        
-        while time.time() - start_time < timeout:
-            blocker_visible = False
-            
-            for selector in blocker_selectors:
-                try:
-                    blockers = driver.find_elements(By.CSS_SELECTOR, selector)
-                    for blocker in blockers:
-                        # Vérifier si le blocker est visible
-                        if blocker.is_displayed():
-                            blocker_visible = True
-                            break
-                except:
-                    pass
-            
-            if not blocker_visible:
-                return True
-            
-            hp.sleep(0.3)
-        
-        # Timeout atteint
-        return False
-        
-    except Exception as e:
-        # En cas d'erreur, on suppose que le blocker n'est pas là
-        return True
+    start_time = time.time()
+    while True:
+        blockers = _visible_blockers(driver)
+        if not blockers:
+            return True
+        if time.time() - start_time >= timeout:
+            # Diagnostic : voile encore là après le délai — le serveur BADR travaille-t-il
+            # encore (XHR en cours) ou le voile est-il resté bloqué sans requête ?
+            try:
+                inflight = _ajax_inflight(driver)
+            except Exception:
+                inflight = -1
+            print(f"      ⏳ Voile BlockUI toujours visible après {timeout:g} s "
+                  f"({'; '.join(blockers)[:160]}) — requêtes AJAX en cours: {inflight}")
+            return False
+        hp.sleep(0.3)
 
 # ----------------------------------------------------------------------
 # Annexe (onglet Documents): diagnostic de l'upload
@@ -3742,19 +3978,294 @@ def _summarize_xhr_response(text):
 
 
 def _wait_ajax_idle(driver, timeout=15):
-    """Attend que toutes les requêtes AJAX de la page soient terminées (jQuery.active == 0).
-    PrimeFaces enregistre type / référence / date par AJAX: envoyer le fichier avant la fin de
-    ces requêtes peut le faire ignorer par BADR. Retourne True si la page est au repos."""
+    """Attend que toutes les requêtes AJAX de la page soient terminées : jQuery.active,
+    file PrimeFaces (PrimeFaces.ajax.Queue.xhrs) ET XHR suivies par notre hook
+    (__badrInFlight, posé par human_pacing côté serveur de page).
+    PrimeFaces enregistre type / référence / date par AJAX: envoyer le fichier ou cliquer
+    un onglet avant la fin de ces requêtes peut le faire ignorer par BADR (ou viser un DOM
+    en cours de remplacement). Retourne True si la page est au repos."""
+    js = ("try { var pf = (window.PrimeFaces && PrimeFaces.ajax && PrimeFaces.ajax.Queue && "
+          "PrimeFaces.ajax.Queue.xhrs) ? PrimeFaces.ajax.Queue.xhrs.length : 0; "
+          "var n = ((window.jQuery && jQuery.active) ? jQuery.active : 0) + "
+          "(window.__badrInFlight || 0) + pf; "
+          "try { var T = window.top; if (T && T !== window) { "
+          "var tpf = (T.PrimeFaces && T.PrimeFaces.ajax && T.PrimeFaces.ajax.Queue && "
+          "T.PrimeFaces.ajax.Queue.xhrs) ? T.PrimeFaces.ajax.Queue.xhrs.length : 0; "
+          "n += ((T.jQuery && T.jQuery.active) ? T.jQuery.active : 0) + (T.__badrInFlight || 0) + tpf; "
+          "} } catch (e2) {} return n; } catch (e) { return 0; }")
     end = time.time() + timeout
     while time.time() < end:
         try:
-            active = driver.execute_script(
-                "return (window.jQuery && jQuery.active) ? jQuery.active : 0;")
+            active = driver.execute_script(js)
             if not active:
                 return True
+        except hp.BadrBlocked:
+            raise
         except Exception:
             return True
         hp.sleep(0.3)
+    return False
+
+
+# ----------------------------------------------------------------------
+# Sauvegarde : attendre la VRAIE fin de la requête serveur (voile + AJAX)
+# ----------------------------------------------------------------------
+# Après le clic sur SAUVEGARDER, BADR n'affiche son voile BlockUI qu'après un délai
+# (requête AJAX POST /badr/views/ded/ded_gestion.xhtml). Un simple
+# wait_for_ui_blocker_disappear rendait True au bout de ~3 ms (voile pas encore posé),
+# la vérification des erreurs lisait le DOM avant la réponse serveur, et l'onglet
+# Documents était cliqué pendant que BADR re-rendait le formulaire → clic perdu.
+_AJAX_INFLIGHT_JS = """
+try {
+  var pf = (window.PrimeFaces && PrimeFaces.ajax && PrimeFaces.ajax.Queue && PrimeFaces.ajax.Queue.xhrs) ? PrimeFaces.ajax.Queue.xhrs.length : 0;
+  var n = ((window.jQuery && jQuery.active) ? jQuery.active : 0) + (window.__badrInFlight || 0) + pf;
+  try {
+    var T = window.top;
+    if (T && T !== window) {
+      var tpf = (T.PrimeFaces && T.PrimeFaces.ajax && T.PrimeFaces.ajax.Queue && T.PrimeFaces.ajax.Queue.xhrs) ? T.PrimeFaces.ajax.Queue.xhrs.length : 0;
+      n += ((T.jQuery && T.jQuery.active) ? T.jQuery.active : 0) + (T.__badrInFlight || 0) + tpf;
+    }
+  } catch (e2) {}
+  return n;
+} catch (e) { return 0; }
+"""
+
+
+def _ajax_inflight(driver):
+    """Nombre de requêtes AJAX en cours (jQuery.active + file PrimeFaces + XHR suivies
+    par __badrInFlight), cadre courant + document racine. 0 si illisible."""
+    try:
+        n = driver.execute_script(_AJAX_INFLIGHT_JS)
+        try:
+            return max(0, int(n or 0))
+        except (TypeError, ValueError):
+            return 0
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        return 0
+
+
+def _wait_save_ajax_complete(driver, timeout=25.0, start_timeout=3.0):
+    """Après le clic sur SAUVEGARDER : attend que la requête de sauvegarde parte ET se termine.
+
+    Phase 1 (≤ start_timeout) : attend un signe d'activité (voile BlockUI visible ou requête
+    AJAX en cours). Sans signe, le clic a probablement été perdu → retourne (False, False).
+    Phase 2 : attend 0,6 s continus sans voile ET sans requête AJAX en cours.
+    Retourne (done, saw_busy). Lève hp.BadrBlocked si BADR bloque."""
+    start = time.time()
+    deadline = start + timeout
+    saw_busy = False
+    busy_deadline = start + start_timeout
+    while True:
+        try:
+            busy = bool(_visible_blockers(driver)) or _ajax_inflight(driver) > 0
+        except hp.BadrBlocked:
+            raise
+        except Exception:
+            busy = False
+        now = time.time()
+        if busy:
+            saw_busy = True
+            break
+        if now >= busy_deadline:
+            break
+        hp.sleep(0.2)
+    if not saw_busy:
+        return False, False
+    quiet_since = None
+    while True:
+        try:
+            busy = bool(_visible_blockers(driver)) or _ajax_inflight(driver) > 0
+        except hp.BadrBlocked:
+            raise
+        except Exception:
+            busy = False
+        now = time.time()
+        if busy:
+            quiet_since = None
+        elif quiet_since is None:
+            quiet_since = now
+        elif now - quiet_since >= 0.6:
+            return True, True
+        if now >= deadline:
+            return False, True
+        hp.sleep(0.2)
+
+
+# ----------------------------------------------------------------------
+# Onglets de la déclaration : clic vérifié (panneau réellement affiché)
+# ----------------------------------------------------------------------
+# BADR change d'onglet côté serveur (remoteCommand) : un clic sur a[href="#mainTab:tabN"]
+# peut être perdu (formulaire re-rendu par une sauvegarde, voile, confirm()) et le script
+# continuait pourtant sur l'onglet précédent. On vérifie donc que le panneau
+# mainTab:<tabN> est réellement affiché après le clic, sinon on retente.
+_TAB_PANEL_JS = """
+var el = document.getElementById(arguments[0]);
+if (!el) return false;
+try {
+  var cs = window.getComputedStyle(el);
+  if (!cs || cs.display === 'none' || cs.visibility === 'hidden') return false;
+  var r = el.getBoundingClientRect();
+  return r.width > 2 && r.height > 2;
+} catch (e) { return false; }
+"""
+
+_TAB_ACTIVE_JS = """
+try {
+  var li = document.querySelector('ul.ui-tabs-nav li.ui-tabs-active, ul.ui-tabs-nav li.ui-state-active, ul.ui-tabs-nav li.ui-tabs-selected');
+  if (!li) return '';
+  return ((li.innerText || li.textContent || '').replace(/\\s+/g, ' ').trim()).substring(0, 60);
+} catch (e) { return ''; }
+"""
+
+
+def _tab_panel_visible(driver, tab_id):
+    """Vrai si le panneau `mainTab:<tab_id>` est réellement affiché (l'onglet est activé)."""
+    try:
+        return bool(driver.execute_script(_TAB_PANEL_JS, f"mainTab:{tab_id}"))
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        return False
+
+
+def _handle_tab_confirm_dialog(driver):
+    """Accepte le confirm() de BADR (« Les modifications apportées … Voulez-vous continuer ? »)
+    qui peut surgir pendant un changement d'onglet (remoteCommand de section).
+    Retourne True si un dialogue était ouvert et a été accepté."""
+    try:
+        alert = driver.switch_to.alert
+    except Exception:
+        return False
+    try:
+        text = (alert.text or "").strip()
+    except Exception:
+        text = ""
+    try:
+        alert.accept()
+    except Exception:
+        return False
+    print(f"         ℹ️  Dialogue BADR accepté pendant le changement d'onglet: {text[:120] or '(sans texte)'}")
+    return True
+
+
+def _tab_diag(driver):
+    """Résumé court pour les logs : onglet actif, voiles visibles, requêtes AJAX en cours."""
+    parts = []
+    try:
+        actif = driver.execute_script(_TAB_ACTIVE_JS)
+        if actif:
+            parts.append(f"onglet actif='{actif}'")
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        pass
+    try:
+        parts.append("voiles=" + ",".join(_visible_blockers(driver)))
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        pass
+    try:
+        parts.append(f"ajax={_ajax_inflight(driver)}")
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        pass
+    return ", ".join(parts) if parts else "diagnostic indisponible"
+
+
+def _safe_check_page(driver):
+    """hp.check_page sans laisser remonter autre chose que hp.BadrBlocked."""
+    try:
+        hp.check_page(driver)
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        pass
+
+
+def switch_to_declaration_tab(driver, tab_id, label, max_attempts=3, activate_timeout=7.0):
+    """Active l'onglet `mainTab:<tab_id>` de la déclaration et VÉRIFIE que son panneau est
+    réellement affiché (BADR change d'onglet côté serveur : le clic peut être perdu).
+
+    Pour chaque tentative : attend la fin du voile + des requêtes AJAX, relocalise l'onglet,
+    le fait défiler au centre, clique (dernier essai : clic JavaScript sur l'élément
+    relocalisé), accepte un éventuel confirm() BADR, puis attend l'affichage du panneau.
+    En cas d'échec : diagnostic + nouvel essai. Retourne True/False."""
+    sel = f"a[href='#mainTab:{tab_id}']"
+    for attempt in range(1, max_attempts + 1):
+        _handle_tab_confirm_dialog(driver)
+        if _tab_panel_visible(driver, tab_id):
+            print(f"      ✓ Onglet '{label}' déjà actif")
+            return True
+        try:
+            wait_for_ui_blocker_disappear(driver, timeout=8)
+            _wait_ajax_idle(driver, timeout=6)
+        except hp.BadrBlocked:
+            raise
+        except Exception:
+            pass
+        if _handle_tab_confirm_dialog(driver):
+            hp.sleep(0.3)
+        if _tab_panel_visible(driver, tab_id):
+            print(f"      ✓ Onglet '{label}' déjà actif")
+            return True
+        try:
+            el = WebDriverWait(driver, 8).until(
+                EC.presence_of_element_located((By.CSS_SELECTOR, sel))
+            )
+        except hp.BadrBlocked:
+            raise
+        except Exception as e:
+            print(f"      ⚠️  Onglet '{label}' introuvable (tentative {attempt}/{max_attempts}): {str(e)[:100]} — {_tab_diag(driver)}")
+            hp.sleep(1.2)
+            continue
+        clicked = False
+        try:
+            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", el)
+            hp.sleep(0.4)
+            wait_for_ui_blocker_disappear(driver, timeout=5)
+            _wait_ajax_idle(driver, timeout=4)
+            el.click()
+            clicked = True
+            print(f"      ✓ Onglet '{label}' cliqué (tentative {attempt}/{max_attempts})")
+        except hp.BadrBlocked:
+            raise
+        except Exception as click_err:
+            print(f"      ⚠️  Clic sur l'onglet '{label}' refusé (tentative {attempt}/{max_attempts}): {str(click_err)[:120]}")
+            if attempt >= max_attempts:
+                try:
+                    el2 = driver.find_element(By.CSS_SELECTOR, sel)
+                    driver.execute_script("arguments[0].click();", el2)
+                    clicked = True
+                    print(f"      ✓ Onglet '{label}' cliqué (via JavaScript)")
+                except hp.BadrBlocked:
+                    raise
+                except Exception as js_err:
+                    print(f"      ⚠️  Clic JavaScript sur l'onglet '{label}' échoué: {str(js_err)[:120]}")
+        if clicked:
+            _safe_check_page(driver)
+        end = time.time() + activate_timeout
+        activated = False
+        while time.time() < end:
+            if _tab_panel_visible(driver, tab_id):
+                activated = True
+                break
+            _handle_tab_confirm_dialog(driver)
+            hp.sleep(0.25)
+        if not activated and _tab_panel_visible(driver, tab_id):
+            activated = True
+        if activated:
+            _wait_ajax_idle(driver, timeout=6)
+            hp.sleep(0.4)
+            print(f"      ✓ Onglet '{label}' activé (panneau affiché)")
+            return True
+        print(f"      ⚠️  Onglet '{label}' toujours pas activé (tentative {attempt}/{max_attempts}) — {_tab_diag(driver)}")
+        _safe_check_page(driver)
+        hp.sleep(1.1)
+    print(f"      ❌ Onglet '{label}' NON activé après {max_attempts} tentatives — {_tab_diag(driver)}")
     return False
 
 
@@ -4113,11 +4624,12 @@ def ensure_badr_session(driver):
     arrête le run (on ne se reconnecte jamais en boucle).
     """
     try:
-        driver.switch_to.default_content()
-        url = driver.current_url or ''
+        state, _url = _badr_page_state(driver)
     except Exception:
         return
-    if '/badr/Login' not in url:
+    # La page de connexion BADR est aussi sous /badr/views/hab/hab_login.xhtml :
+    # l'ancien test `'/badr/Login' not in url` ne la détectait pas (session expirée ignorée).
+    if state != 'login':
         return
     if _SESSION_RELOGINS['count'] >= 1:
         print("\n🛑 Session BADR expirée une 2e fois — arrêt du run (pas de reconnexion en boucle).")
@@ -4134,32 +4646,16 @@ def return_to_home_after_error(driver):
     """
     Fonction helper pour retourner à l'accueil après une erreur.
     Utilisée dans create_etat_depotage pour nettoyer l'état avant de sortir.
+    Passe par le bouton « Accueil » de l'application puis, à défaut, par /badr/Login —
+    jamais par un GET direct de hab_index.xhtml (rejet F5 « Request Rejected »).
     """
-    print("\n   🏠 Retour à l'accueil après erreur...")
     try:
-        # Sortir de l'iframe si on est dedans
-        try:
-            driver.switch_to.default_content()
-            print("      ✓ Sorti de l'iframe")
-        except:
-            pass
-        
-        # Cliquer sur le bouton Accueil
-        try:
-            driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
-            print("      ✓ Navigation directe vers accueil")
-            hp.sleep(3)
-        except Exception as btn_err:
-            print(f"      ⚠️  Erreur clic bouton: {btn_err}")
-            # Fallback: navigation directe
-            try:
-                driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
-                hp.sleep(3)
-                print("      ✓ Navigation directe vers accueil")
-            except Exception as nav_err:
-                print(f"      ❌ Erreur navigation: {nav_err}")
+        badr_return_to_home(driver, label="Retour à l'accueil après erreur")
+    except hp.BadrBlocked:
+        raise
     except Exception as e:
         print(f"      ❌ Erreur retour accueil: {e}")
+
 
 def refresh_and_retry_navigation(driver, wait):
     """
@@ -4168,20 +4664,26 @@ def refresh_and_retry_navigation(driver, wait):
     """
     print("\n   🔄 Fallback: Rafraîchissement de la page accueil...")
     try:
-        # Exit iframe if inside one
-        try:
-            driver.switch_to.default_content()
-        except:
-            pass
-        
-        # Redirect to accueil
-        driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
-        hp.sleep(3)
-        print("      ✓ Page accueil rafraîchie")
-        return True
+        _state, _cur_url = _badr_page_state(driver)
+        if _state == 'login':
+            print(f"      🔐 Session expirée (page de connexion {_cur_url}) — reconnexion au lieu d'une navigation directe...")
+            ensure_badr_session(driver)
+            _state, _cur_url = _badr_page_state(driver)
+            if _state == 'home':
+                print("      ✓ Session rétablie")
+                return True
+            print("      ❌ Session non rétablie — pas de navigation vers l'accueil")
+            return False
+        ok = badr_return_to_home(driver, label="Rafraîchissement de la page accueil")
+        if ok:
+            print("      ✓ Page accueil rafraîchie")
+        return bool(ok)
+    except hp.BadrBlocked:
+        raise
     except Exception as e:
         print(f"      ❌ Erreur rafraîchissement: {e}")
         return False
+
 
 def find_partial_by_number(partial_config, partial_number):
     """
@@ -4264,22 +4766,783 @@ ED_SAVE_CLICKED = {'value': False}
 def recover_browser_to_home(driver):
     """Après une erreur: accepte une alerte éventuellement ouverte (ex: 'Les modifications
     apportées à cette section peuvent être perdues. Voulez-vous continuer ?'), sort de
-    l'iframe et revient à l'accueil BADR."""
-    for _ in range(3):
-        try:
-            alert = driver.switch_to.alert
-            print(f"      ✓ Alerte fermée: {alert.text[:80]}")
-            alert.accept()
-            hp.sleep(1)
-        except Exception:
-            break
+    l'iframe et revient à l'accueil BADR via l'application (jamais de GET direct)."""
     try:
-        driver.switch_to.default_content()
-        driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
-        hp.sleep(3)
-        print("      ✓ Retour à l'accueil")
+        badr_return_to_home(driver, label="Retour à l'accueil")
+    except hp.BadrBlocked:
+        raise
     except Exception as e:
         print(f"      ⚠️  Retour accueil: {e}")
+
+
+# ======================================================================
+# Retour à l'accueil SANS navigation directe vers hab_index.xhtml
+# + sonde du cadre courant (iframe) + attente robuste de l'input d'upload
+# ======================================================================
+
+_BADR_LOGIN_URL = "https://badr.douane.gov.ma:40444/badr/Login"
+
+
+def _frame_probe(driver):
+    """Sonde le document du contexte COURANT (iframe comprise) sans changer de contexte.
+
+    Retourne dict(url, title, body, login, tabs) ou None si le script échoue.
+    """
+    js = (
+        "var d=document,b=(d.body?d.body.innerText:'');"
+        "var tabs=[];var as=d.querySelectorAll('a[href^=\"#mainTab:tab\"]');"
+        "for(var i=0;i<as.length;i++){tabs.push((as[i].getAttribute('href')||'')+':'+((as[i].textContent||'').trim()));}"
+        "return JSON.stringify({url:String(location.href||''),title:String(d.title||''),"
+        "body:b.slice(0,800),login:!!d.getElementById('connexionForm:pwdConnexionId'),tabs:tabs,"
+        "f5:(window.__badrF5||0)});"
+    )
+    try:
+        raw = driver.execute_script(js)
+        return json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+
+def _frame_reject_reason(info):
+    """'' ou raison si le cadre courant affiche une page de refus F5 / accès refusé."""
+    if not info:
+        return ''
+    text = (str(info.get('title') or '') + ' ' + str(info.get('body') or '')).lower()
+    for w in ('request rejected', 'the requested url was rejected', 'support id',
+              'access denied', 'accès refusé', 'too many requests'):
+        if w in text:
+            return ("Page de refus du serveur (cadre courant): "
+                    + str(info.get('title') or w))[:200]
+    return ''
+
+
+def _check_current_frame_block(driver):
+    """report_block() si le cadre courant (iframe comprise) affiche une page de refus."""
+    info = _frame_probe(driver)
+    reason = _frame_reject_reason(info)
+    if reason:
+        hp.report_block(reason)
+    return info
+
+
+def _dismiss_badr_alerts(driver, tries=3):
+    """Accepte les alertes/confirmations éventuelles (ex: « quitter sans enregistrer »)."""
+    for _ in range(tries):
+        try:
+            alert = driver.switch_to.alert
+            try:
+                txt = alert.text
+            except Exception:
+                txt = ''
+            print(f"      ✓ Alerte fermée: {str(txt)[:80]}")
+            alert.accept()
+            hp.sleep(0.8)
+        except Exception:
+            return
+
+
+def _click_accueil_button(driver, timeout=3.0, label="Accueil"):
+    """Clique le bouton « Accueil » (id=quitter) du formulaire DANS le contexte courant.
+
+    Retourne True si le clic a eu lieu (puis attente de la disparition du blocker), False sinon.
+    """
+    # Ne pas cliquer « Accueil » pendant qu'un traitement serveur est en cours (import/upload) :
+    # cliquer à ce moment-là a coïncidé avec le rejet F5 « Request Rejected » du 20/12 03:29.
+    try:
+        wait_for_ui_blocker_disappear(driver, timeout=timeout + 6)
+    except Exception:
+        pass
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            btns = driver.find_elements(By.ID, "quitter")
+        except Exception:
+            btns = []
+        for b in btns:
+            try:
+                if not b.is_displayed() or not b.is_enabled():
+                    continue
+            except Exception:
+                continue
+            try:
+                b.click()
+            except Exception:
+                # Confirmation native éventuelle (« quitter sans enregistrer ? ») ou clic intercepté
+                _dismiss_badr_alerts(driver, tries=1)
+                try:
+                    driver.execute_script("arguments[0].click();", b)
+                except Exception:
+                    _dismiss_badr_alerts(driver, tries=1)
+                    continue
+            print(f"      ✓ Bouton '{label}' cliqué (application)")
+            _dismiss_badr_alerts(driver, tries=1)
+            try:
+                wait_for_ui_blocker_disappear(driver, timeout=10)
+            except Exception:
+                pass
+            hp.sleep(2.5)
+            return True
+        hp.sleep(0.3)
+    return False
+
+
+def _select_autocomplete_suggestion(driver, input_el, code, label, max_attempts=3, per_try_s=6.0):
+    """Sélectionne la suggestion d'autocomplétion contenant `code` (champ déjà rempli).
+
+    Remplace l'attente unique de 15 s qui a perdu le DUM 2 du 20/12 03:51
+    (« Clic sur la suggestion Bureau... » → TimeoutException → create_declaration False).
+    Jusqu'à `max_attempts` essais :
+      - attend la liste avec 3 sélecteurs (CSS data-item-value, XPath data, XPath texte) ;
+      - pendant l'attente, sonde le cadre courant : page de refus F5 ou réponse AJAX F5
+        → report_block immédiat ;
+      - si rien : re-clique le champ et re-tape le code (relance la requête d'autocomplétion) ;
+      - clic humain (souris CDP) puis repli clic JavaScript ;
+      - vérifie que le champ a changé de valeur (libellé) ou que la liste s'est refermée ;
+      - dernier recours : clavier (Flèche Bas + Entrée).
+    Retourne True si la suggestion a été sélectionnée, False sinon.
+    """
+    from selenium.webdriver.common.keys import Keys
+    sels = (
+        (By.CSS_SELECTOR, "li.ui-autocomplete-item[data-item-value*='%s']" % code),
+        (By.XPATH, "//li[contains(@class,'ui-autocomplete-item') and contains(@data-item-value,'%s')]" % code),
+        (By.XPATH, "//li[contains(@class,'ui-autocomplete-item') and contains(normalize-space(.),'%s')]" % code),
+    )
+
+    def _input_val():
+        try:
+            return (input_el.get_attribute("value") or "").strip()
+        except Exception:
+            return ""
+
+    def _selection_state():
+        """(valeur du champ, liste de suggestions encore affichée ?)."""
+        val = _input_val()
+        try:
+            still_open = any(e.is_displayed() for e in driver.find_elements(By.CSS_SELECTOR, "li.ui-autocomplete-item"))
+        except Exception:
+            still_open = False
+        return val, still_open
+
+    def _selection_ok(val, still_open, had_items=True):
+        """Vrai si le clic sur la suggestion a réellement été pris en compte par le champ.
+
+        Le champ contient déjà le code tapé : `code in val` ne prouve RIEN. On exige
+        que la valeur ait changé (libellé de la suggestion) ou, à défaut, que la liste
+        se soit refermée alors que des suggestions étaient affichées avant le clic.
+        """
+        v = (val or "").strip()
+        if not v:
+            return False
+        if v != code.strip():
+            return True
+        return bool(had_items) and not still_open
+
+
+    def _retype():
+        try:
+            input_el.click()
+        except Exception:
+            try:
+                driver.execute_script("arguments[0].focus();", input_el)
+            except Exception:
+                pass
+        try:
+            input_el.clear()
+        except Exception as exc:
+            print(f"      ⚠️  Effacement {label}: {str(exc)[:80]}")
+        try:
+            input_el.send_keys(code)
+            print(f"      ↻ Valeur '{code}' re-saisie dans {label}")
+        except Exception as exc:
+            print(f"      ⚠️  Re-saisie {label}: {str(exc)[:80]}")
+
+    for attempt in range(1, max_attempts + 1):
+        if code not in _input_val():
+            print(f"      ⚠️  {label}: valeur '{code}' absente du champ → re-saisie (tentative {attempt}/{max_attempts})")
+            _retype()
+            hp.sleep(1.2)
+        elif attempt > 1:
+            print(f"      🔄 Tentative {attempt}/{max_attempts} pour la suggestion {label} '{code}' — relance de la requête...")
+            _retype()
+        item = None
+        deadline = time.time() + per_try_s
+        next_probe = time.time() + 1.2
+        while time.time() < deadline and item is None:
+            for by, sel in sels:
+                try:
+                    cands = driver.find_elements(by, sel)
+                except Exception:
+                    cands = []
+                for cand in cands:
+                    try:
+                        if cand.is_displayed():
+                            item = cand
+                            break
+                    except Exception:
+                        continue
+                if item is not None:
+                    break
+            if item is not None:
+                break
+            if time.time() >= next_probe:
+                next_probe = time.time() + 1.5
+                info = _frame_probe(driver)
+                why = _frame_reject_reason(info)
+                if why:
+                    hp.report_block(why)
+                if int((info or {}).get('f5') or 0) > 0:
+                    hp.report_block("Réponse AJAX = page de refus F5 « Request Rejected »")
+            time.sleep(0.25)
+        if item is None:
+            try:
+                vis = driver.find_elements(By.CSS_SELECTOR, "li.ui-autocomplete-item")
+                vis_txt = " | ".join(((e.get_attribute("data-item-value") or e.text or "")[:50]) for e in vis[:6])
+            except Exception:
+                vis_txt = "?"
+            print(f"      ⚠️  Suggestion {label} '{code}' absente après {per_try_s:.0f} s "
+                  f"(tentative {attempt}/{max_attempts}) — items visibles: {vis_txt or '(aucun)'}")
+            continue
+        clicked = False
+        try:
+            item.click()
+            clicked = True
+        except Exception as exc:
+            print(f"      ⚠️  Clic suggestion {label} échoué ({str(exc)[:80]}) → clic JavaScript")
+            try:
+                driver.execute_script("arguments[0].click();", item)
+                clicked = True
+            except Exception as exc2:
+                print(f"      ⚠️  Clic JavaScript suggestion {label} échoué: {str(exc2)[:80]}")
+        if not clicked:
+            continue
+        print(f"      ✓ Suggestion {label} cliquée (tentative {attempt}/{max_attempts})")
+        hp.sleep(0.6)
+        val, still_open = _selection_state()
+        if _selection_ok(val, still_open, had_items=True):
+            print(f"      ✓ Suggestion {label} acceptée (champ = '{val[:50]}', panneau "
+                  f"{'ouvert' if still_open else 'refermé'})")
+            return True
+        print(f"      ⚠️  Suggestion {label} non confirmée (champ = '{val[:40]}', panneau "
+              f"{'ouvert' if still_open else 'refermé'}) — nouvelle tentative")
+
+    # Dernier recours : clavier (Flèche Bas + Entrée) sur la liste ouverte.
+    # Uniquement si des suggestions sont réellement affichées (sinon Entrée ne sélectionne rien).
+    try:
+        print(f"      ⌨️  Dernier recours clavier pour {label} ('{code}')...")
+        if code not in _input_val():
+            _retype()
+            hp.sleep(1.5)
+        vis_now = []
+        try:
+            for e in driver.find_elements(By.CSS_SELECTOR, "li.ui-autocomplete-item"):
+                try:
+                    if e.is_displayed():
+                        vis_now.append(e)
+                except Exception:
+                    continue
+        except Exception:
+            vis_now = []
+        if not vis_now:
+            print(f"      ⚠️  Aucune suggestion {label} visible — repli clavier impossible")
+            return False
+        input_el.send_keys(Keys.ARROW_DOWN)
+        hp.sleep(0.35)
+        input_el.send_keys(Keys.ENTER)
+        hp.sleep(0.8)
+        val, still_open = _selection_state()
+        if val and val.strip() != code.strip():
+            print(f"      ✓ Suggestion {label} sélectionnée au clavier (champ = '{val[:50]}')")
+            return True
+        print(f"      ⚠️  Clavier: champ {label} = '{val[:40]}' (panneau "
+              f"{'ouvert' if still_open else 'refermé'})")
+    except Exception as exc:
+        print(f"      ⚠️  Repli clavier {label} échoué: {str(exc)[:100]}")
+    return False
+
+
+def _select_autocomplete_text(driver, input_locator, value, label, panel_selector=None,
+                              max_attempts=3, per_try_s=6.0, input_wait_s=5.0):
+    """Sélectionne une suggestion d'autocomplétion pour un champ TEXTE (ex. lieu de chargement).
+
+    Incident du 20/12 06:48 (E00596 « Lieu de chargement : Valeur obligatoire ») :
+    l'ancien code faisait `wait.until(EC.element_to_be_clickable(...))` sur le <li> de
+    suggestion ; dès que PrimeFaces re-rendait la liste ou le champ (AJAX), l'élément
+    devenait stale. WebDriverWait n'ignore pas cette exception : elle remontait dans le
+    `except Exception` de l'appelant, la suggestion n'était jamais cliquée et le champ
+    repartait vide à la validation.
+
+    Ici, CHAQUE élément (champ, <li>, champ caché) est relocalisé à chaque sondage et
+    les exceptions « stale » sont ignorées. On tape `value`, on attend une suggestion
+    visible (texte contenant les premiers mots de `value`, sinon la première visible),
+    on clique (relocalisation + repli clic JavaScript), puis on vérifie que la sélection
+    est acceptée : champ caché PrimeFaces `..._hinput` rempli, ou à défaut valeur
+    visible changée / liste refermée. Repli final clavier (Flèche Bas + Entrée).
+
+    Retourne True si la sélection est confirmée, False sinon (message explicite).
+    """
+    from selenium.webdriver.common.keys import Keys
+
+    def _norm(s):
+        return " ".join(str(s or "").replace(chr(160), " ").split()).casefold()
+
+    val_norm = _norm(value)
+    # Premiers mots significatifs de la valeur saisie (ex. « jeddah », « k/abdul ») :
+    # le libellé proposé par BADR est souvent plus long que le texte tapé.
+    tokens = [t for t in val_norm.split(" ") if len(t) >= 2][:2] or [val_norm]
+
+    def _input_el():
+        """Relocalise le champ texte visible (jamais un input caché) ; None si absent."""
+        try:
+            cands = driver.find_elements(*input_locator)
+        except Exception:
+            return None
+        fallback = None
+        for c in cands:
+            try:
+                if (c.get_attribute("type") or "text").lower() == "hidden":
+                    continue
+                try:
+                    if c.is_displayed():
+                        return c
+                except Exception:
+                    pass
+                if fallback is None:
+                    fallback = c
+            except Exception:
+                continue  # stale (re-rendu AJAX) : on passe au suivant
+        return fallback
+
+    def _widget_ids(inp):
+        """(id du champ caché, sélecteur du panneau) d'après l'id PrimeFaces du champ."""
+        try:
+            iid = inp.get_attribute("id") or ""
+        except Exception:
+            iid = ""
+        if iid.endswith("_input"):
+            base = iid[:-6]
+            return base + "_hinput", (panel_selector or ("[id='%s_panel'] li.ui-autocomplete-item" % base))
+        return "", (panel_selector or "li.ui-autocomplete-item")
+
+    def _type_value(text):
+        """Clique, efface et saisit `text` ; True si la saisie a été acceptée."""
+        inp = _input_el()
+        for _ in range(3):
+            if inp is None:
+                return False
+            try:
+                try:
+                    inp.click()
+                except Exception:
+                    pass
+                inp.clear()
+                inp.send_keys(text)
+                return True
+            except Exception:
+                time.sleep(0.3)
+                inp = _input_el()
+        return False
+
+    def _visible_items(sel):
+        """(éléments visibles, textes) : liste relue à chaque appel, stale ignorée."""
+        vis, txts = [], []
+        try:
+            cands = driver.find_elements(By.CSS_SELECTOR, sel)
+        except Exception:
+            cands = []
+        for c in cands:
+            try:
+                if not c.is_displayed():
+                    continue
+                t = c.text or ""
+                if not t:
+                    try:
+                        t = c.get_attribute("data-item-label") or ""
+                    except Exception:
+                        pass
+                vis.append(c)
+                txts.append(t)
+            except Exception:
+                continue  # stale (re-rendu AJAX) : ignoré
+        return vis, txts
+
+    def _pick(txts):
+        """Index de la suggestion à cliquer : celle qui contient les premiers mots saisis."""
+        for i, t in enumerate(txts):
+            nt = _norm(t)
+            if nt and all(tok in nt for tok in tokens):
+                return i, True
+        return (0, False) if txts else (-1, False)
+
+    def _click_index(sel, idx, wanted_text):
+        """Relocalise la suggestion puis clique (Selenium, sinon clic JavaScript)."""
+        last = "élément introuvable"
+        for _ in range(3):
+            vis, txts = _visible_items(sel)
+            if not vis:
+                return False, "liste vide"
+            j = idx if idx < len(vis) else len(vis) - 1
+            wt = _norm(wanted_text)
+            if wt:
+                for k, t in enumerate(txts):
+                    if _norm(t) == wt:
+                        j = k
+                        break
+            item = vis[j]
+            try:
+                item.click()
+                return True, "clic"
+            except Exception as exc:
+                last = str(exc)[:80] or last
+                try:
+                    driver.execute_script("arguments[0].click();", item)
+                    return True, "clic JS"
+                except Exception as exc2:
+                    last = str(exc2)[:80] or last
+                    time.sleep(0.25)
+        return False, last
+
+    def _selection_confirmed(sel, typed):
+        """(confirmé, détail) : champ caché `_hinput` rempli, sinon valeur visible changée."""
+        inp = _input_el()
+        if inp is None:
+            return False, "champ introuvable"
+        hidden_id, _ = _widget_ids(inp)
+        try:
+            vis_val = (inp.get_attribute("value") or "").strip()
+        except Exception:
+            vis_val = ""
+        if hidden_id:
+            try:
+                hs = driver.find_elements(By.ID, hidden_id)
+            except Exception:
+                hs = []
+            if hs:
+                try:
+                    hv = (hs[0].get_attribute("value") or "").strip()
+                except Exception:
+                    hv = ""
+                return bool(hv), "champ='%s' caché='%s'" % (vis_val[:40], hv[:30])
+        vis_left, _ = _visible_items(sel)
+        changed = bool(vis_val) and _norm(vis_val) != _norm(typed)
+        ok = changed or (bool(vis_val) and not vis_left)
+        return ok, "champ='%s' panneau=%s" % (vis_val[:40], "ouvert" if vis_left else "refermé")
+
+    def _confirm(sel, typed, timeout_s=1.5):
+        end = time.time() + timeout_s
+        ok, detail = _selection_confirmed(sel, typed)
+        while not ok and time.time() < end:
+            time.sleep(0.25)
+            ok, detail = _selection_confirmed(sel, typed)
+        return ok, detail
+
+    # --- Attente du champ (re-rendu AJAX possible) -------------------------
+    inp = None
+    end = time.time() + input_wait_s
+    while True:
+        inp = _input_el()
+        if inp is not None or time.time() >= end:
+            break
+        time.sleep(0.25)
+    if inp is None:
+        print(f"      ❌ {label}: champ introuvable ({input_locator[1]}) — saisie impossible")
+        return False
+    _, sel = _widget_ids(inp)
+
+    typed_once = False
+    for attempt in range(1, max_attempts + 1):
+        if _input_el() is None:
+            print(f"      ⚠️  {label}: champ momentanément absent (re-rendu AJAX) — "
+                  f"tentative {attempt}/{max_attempts}")
+            time.sleep(0.5)
+            continue
+        if not _type_value(value):
+            print(f"      ⚠️  {label}: saisie de '{value}' impossible (tentative {attempt}/{max_attempts})")
+            time.sleep(0.5)
+            continue
+        if not typed_once:
+            print(f"      ✓ {label}: {value}")
+            typed_once = True
+        else:
+            print(f"      ↻ {label}: '{value}' re-saisie (tentative {attempt}/{max_attempts})")
+
+        deadline = time.time() + per_try_s
+        next_probe = time.time() + 1.2
+        idx, matched, txt = -1, False, ""
+        while time.time() < deadline:
+            vis, txts = _visible_items(sel)
+            idx, matched = _pick(txts)
+            if idx >= 0:
+                txt = txts[idx]
+                break
+            if time.time() >= next_probe:
+                next_probe = time.time() + 1.5
+                info = _frame_probe(driver)
+                why = _frame_reject_reason(info)
+                if why:
+                    hp.report_block(why)
+                if int((info or {}).get('f5') or 0) > 0:
+                    hp.report_block("Réponse AJAX = page de refus F5 « Request Rejected »")
+            time.sleep(0.25)
+        if idx < 0:
+            print(f"      ⚠️  Suggestion {label} '{value}' absente après {per_try_s:.0f} s "
+                  f"(tentative {attempt}/{max_attempts})")
+            continue
+        if not matched:
+            print(f"      ℹ️  {label}: aucune suggestion ne contient {tokens} — "
+                  f"clic sur la première ({txt[:50]!r})")
+        clicked, how = _click_index(sel, idx, txt)
+        if not clicked:
+            print(f"      ⚠️  Clic suggestion {label} échoué ({how}) — tentative {attempt}/{max_attempts}")
+            continue
+        print(f"      ✓ Suggestion {label} cliquée ({how}, tentative {attempt}/{max_attempts}) : {txt[:60]!r}")
+        confirmed, detail = _confirm(sel, value)
+        if confirmed:
+            print(f"      ✓ {label} sélectionné et confirmé ({detail})")
+            hp.sleep(0.5)
+            return True
+        print(f"      ⚠️  Sélection {label} non confirmée ({detail}) — nouvelle tentative")
+
+    # --- Dernier recours : clavier (Flèche Bas + Entrée) -------------------
+    try:
+        inp = _input_el()
+        if inp is not None:
+            _, sel = _widget_ids(inp)
+            vis, _txts = _visible_items(sel)
+            if not vis:
+                _type_value(value)
+                hp.sleep(1.0)
+                inp = _input_el()
+                vis, _txts = _visible_items(sel)
+            if vis and inp is not None:
+                print(f"      ⌨️  Dernier recours clavier pour {label} ('{value}')...")
+                try:
+                    inp.send_keys(Keys.ARROW_DOWN)
+                    hp.sleep(0.35)
+                    inp.send_keys(Keys.ENTER)
+                except Exception:
+                    inp = _input_el()
+                    if inp is not None:
+                        inp.send_keys(Keys.ARROW_DOWN)
+                        hp.sleep(0.35)
+                        inp.send_keys(Keys.ENTER)
+                hp.sleep(0.8)
+                confirmed, detail = _confirm(sel, value)
+                if confirmed:
+                    print(f"      ✓ {label} sélectionné au clavier ({detail})")
+                    hp.sleep(0.5)
+                    return True
+                print(f"      ⚠️  Clavier: sélection {label} non confirmée ({detail})")
+    except Exception as exc:
+        print(f"      ⚠️  Repli clavier {label} échoué: {str(exc)[:100]}")
+    print(f"      ❌ {label}: aucune suggestion sélectionnée pour '{value}' après "
+          f"{max_attempts} tentative(s) — champ vide, validation refusée possible "
+          f"(ex. E00596 valeur obligatoire)")
+    return False
+
+
+def _iframe_back_to_accueil(driver, timeout=6.0):
+    """Depuis un formulaire de l'iframeMenu SANS bouton « Accueil » (ex. « Créer une
+    déclaration » cf2001 : seuls Confirmer/Rétablir), revient à la vue d'accueil cf0
+    comme le ferait le bouton Précédent : history.back() dans l'iframe puis, à défaut,
+    src de l'iframe vers la vue accueil (ce que fait l'application quand on clique un
+    menu). Aucun GET de document principal, aucun /badr/Login.
+    Retourne True si l'iframe est de retour sur la vue d'accueil (codeFonctionnalite=cf0).
+    """
+    try:
+        driver.switch_to.default_content()
+    except Exception:
+        pass
+    try:
+        iframes = driver.find_elements(By.ID, "iframeMenu")
+    except Exception:
+        iframes = []
+    if not iframes:
+        return False
+    try:
+        driver.switch_to.frame(iframes[0])
+    except Exception as exc:
+        print(f"      ⚠️  iframeMenu (retour accueil): {str(exc)[:90]}")
+        return False
+
+    def _cur_url():
+        try:
+            return str(driver.execute_script("return String(location.href || '');") or '')
+        except Exception:
+            return ''
+
+    def _accueil_ok(u):
+        return 'codeFonctionnalite=cf0' in (u or '')
+
+    ok = False
+    try:
+        info = _frame_probe(driver)
+        why = _frame_reject_reason(info)
+        if why:
+            hp.report_block(why)
+        if _accueil_ok(str((info or {}).get('url') or '') or _cur_url()):
+            return True
+        # 1) Précédent dans l'historique du cadre (entrée précédente = vue accueil cf0)
+        try:
+            driver.execute_script("window.history.back();")
+        except Exception as exc:
+            print(f"      ⚠️  history.back() cadre: {str(exc)[:90]}")
+        t_seen = {}
+        end = time.time() + timeout
+        while time.time() < end:
+            time.sleep(0.4)
+            u = _cur_url()
+            if _accueil_ok(u):
+                ok = True
+                break
+            if u:
+                if u not in t_seen:
+                    t_seen[u] = time.time()
+                elif time.time() - t_seen[u] > 1.5:
+                    break  # page stable mais ce n'est pas l'accueil → repli src
+        if not ok:
+            # 2) Repli : recharger la vue accueil dans l'iframe (ce que fait un clic de menu)
+            print("      ↪️  Vue accueil cf0 via l'iframe (src)…")
+            try:
+                driver.execute_script(
+                    "var f=(window.parent&&window.parent!==window)?window.parent.document.getElementById('iframeMenu')"
+                    ":document.getElementById('iframeMenu');"
+                    "if(f){f.src='/badr/views/menu.xhtml?codeFonctionnalite=cf0';}")
+            except Exception as exc:
+                print(f"      ⚠️  src vue accueil: {str(exc)[:90]}")
+            end = time.time() + timeout
+            while time.time() < end:
+                time.sleep(0.4)
+                if _accueil_ok(_cur_url()):
+                    ok = True
+                    break
+        if ok:
+            time.sleep(0.8)
+            info = _frame_probe(driver)
+            why = _frame_reject_reason(info)
+            if why:
+                hp.report_block(why)
+        return ok
+    finally:
+        try:
+            driver.switch_to.default_content()
+        except Exception:
+            pass
+
+
+
+
+def badr_return_to_home(driver, label="Retour à l'accueil"):
+    """Retour à l'accueil BADR sans jamais recharger le document principal.
+
+    Le GET direct de hab_index.xhtml a déclenché le rejet F5 « Request Rejected »
+    (incidents du 20/12 01:48 et 02:45) ; le GET /badr/Login en session active aussi
+    (03:30 et 03:51). On repasse donc uniquement par l'application :
+      1) bouton « Accueil » (id=quitter) du formulaire ouvert (contexte courant ou iframeMenu) ;
+      2) à défaut (ex. formulaire « Créer une déclaration » cf2001 sans bouton Accueil),
+         retour à la vue accueil cf0 dans l'iframe (Précédent puis src cf0).
+    Sort toujours en contexte de premier niveau. Retourne True si l'accueil est affiché.
+    """
+    print(f"\n   🏠 {label}...")
+    _dismiss_badr_alerts(driver)
+
+    state, cur_url = _badr_page_state(driver)   # repasse aussi en contexte de 1er niveau
+    if state == 'login':
+        print(f"      🔐 Page de connexion ({cur_url}) — pas de navigation directe vers l'accueil.")
+        return False
+
+    clicked = False
+    frame_info = None
+    try:
+        clicked = _click_accueil_button(driver, timeout=1.6)
+    except Exception:
+        clicked = False
+    if not clicked:
+        try:
+            iframes = driver.find_elements(By.ID, "iframeMenu")
+        except Exception:
+            iframes = []
+        if iframes:
+            try:
+                driver.switch_to.frame(iframes[0])
+                clicked = _click_accueil_button(driver, timeout=2.4)
+                if clicked:
+                    # Sonde DANS l'iframe avant de revenir au contexte principal : le bouton
+                    # Accueil vit dans le formulaire (iframeMenu), pas dans la page hôte ;
+                    # c'est ce cadre qu'il faut contrôler après le clic (page de refus F5 ?).
+                    frame_info = _frame_probe(driver)
+            except Exception as exc:
+                print(f"      ⚠️  iframeMenu: {exc}")
+            finally:
+                try:
+                    driver.switch_to.default_content()
+                except Exception:
+                    pass
+    if clicked:
+        _dismiss_badr_alerts(driver)
+        if frame_info is not None:
+            why = _frame_reject_reason(frame_info)
+            if why:
+                hp.report_block(why)
+            print(f"      • cadre après clic Accueil: {str(frame_info.get('url', ''))[:110]} | titre: {str(frame_info.get('title', ''))[:70]}")
+        _check_current_frame_block(driver)
+        state, cur_url = _badr_page_state(driver)
+        if state == 'home':
+            print(f"      ✓ Accueil atteint via le bouton de l'application ({cur_url})")
+            return True
+        print(f"      ⚠️  Bouton Accueil cliqué mais état inattendu ({state} / {cur_url}) — poursuite")
+
+    # Pas de bouton « Accueil » dans ce cadre (ex. formulaire « Créer une déclaration » cf2001,
+    # qui n'a que Confirmer/Rétablir) : revenir à la vue accueil cf0 DANS l'iframe, comme le
+    # ferait le bouton Précédent. Plus de driver.get(/badr/Login) : en session active il a
+    # renvoyé la page de refus F5 « Request Rejected » (20/12 03:30 et 03:51).
+    if _iframe_back_to_accueil(driver):
+        state, cur_url = _badr_page_state(driver)
+        if state == 'home':
+            print("      ✓ Accueil atteint via la vue accueil de l'application (iframe cf0)")
+            return True
+
+    print("      ⚠️  Accueil non atteint (ni bouton Accueil ni vue accueil cf0) — aucune navigation directe")
+    return False
+
+
+
+def _wait_upload_input(driver, timeout=12.0):
+    """Attend l'input fichier de l'onglet Articles.
+
+    Cherche l'ID historique `mainTab:form1:idFileUploadWidgetVar_input` puis, en repli,
+    tout `input[type=file]` du cadre courant. Pendant l'attente, vérifie que le cadre
+    n'affiche pas une page de refus F5 ni le formulaire de connexion (session expirée).
+    Retourne (element, selecteur, '') ou (None, None, raison).
+    """
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            els = driver.find_elements(By.ID, "mainTab:form1:idFileUploadWidgetVar_input")
+        except Exception:
+            els = []
+        if els:
+            return els[0], "id=mainTab:form1:idFileUploadWidgetVar_input", ''
+        try:
+            els2 = driver.find_elements(By.CSS_SELECTOR, "input[type='file']")
+        except Exception:
+            els2 = []
+        if els2:
+            fid = ''
+            try:
+                fid = els2[0].get_attribute('id') or els2[0].get_attribute('name') or ''
+            except Exception:
+                pass
+            print(f"      ⚠️  ID d'upload habituel absent — repli sur input[type=file] (id={fid or '?'})")
+            return els2[0], f"css=input[type=file] (id={fid or '?'})", ''
+        info = _frame_probe(driver)
+        why = _frame_reject_reason(info)
+        if why:
+            hp.report_block(why)
+        if info and info.get('login'):
+            return None, None, "le cadre affiche le formulaire de connexion (session expirée)"
+        hp.sleep(0.3)
+    return None, None, "délai dépassé"
+
 
 def get_blocage_partial_number(partial_config):
     """
@@ -4952,17 +6215,12 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             return_to_home_after_error(driver)
             return False
         
-        # ED.1.2: Sélectionner la première suggestion
-        try:
-            bureau_suggestion = wait.until(
-                EC.element_to_be_clickable((By.CSS_SELECTOR, "div#rootForm\\:bureauCmbId_INPUT_panel li.ui-autocomplete-item"))
-            )
-            bureau_suggestion.click()
-            print("      ✓ Suggestion bureau sélectionnée")
-            hp.sleep(1)
-        except Exception as e:
-            print(f"      ❌ Erreur sélection suggestion: {e}")
+        # ED.1.2: Sélectionner la première suggestion (nouvelles tentatives + repli JavaScript)
+        if not _select_autocomplete_suggestion(driver, bureau_input, "301", "Bureau"):
+            print("      ❌ Erreur sélection suggestion: suggestion bureau introuvable")
             return False
+        print("      ✓ Suggestion bureau sélectionnée")
+        hp.sleep(1)
         
         # ED.1.3: Valider la sélection du bureau
         try:
@@ -5081,25 +6339,16 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
         
         # ED.2.6: Entrer le lieu de chargement (avec autocomplete)
         if shipper_data.get('loading_location'):
-            try:
-                lieu_input = wait.until(
-                    EC.presence_of_element_located((By.ID, "mainTab:form1:lieuChargementCmbId_INPUT_input"))
-                )
-                lieu_input.clear()
-                lieu_input.send_keys(shipper_data['loading_location'])
-                print(f"      ✓ Lieu de chargement: {shipper_data['loading_location']}")
-                hp.sleep(1)
-                
-                # Sélectionner la première suggestion
-                lieu_suggestion = wait.until(
-                    EC.element_to_be_clickable((By.CSS_SELECTOR, "div#mainTab\\:form1\\:lieuChargementCmbId_INPUT_panel li.ui-autocomplete-item"))
-                )
-                lieu_suggestion.click()
-                print("      ✓ Suggestion lieu sélectionnée")
+            lieu_ok = _select_autocomplete_text(
+                driver,
+                (By.ID, "mainTab:form1:lieuChargementCmbId_INPUT_input"),
+                shipper_data['loading_location'],
+                "Lieu de chargement",
+            )
+            if not lieu_ok:
+                print("      ⚠️  Lieu de chargement non sélectionné (champ vide → erreur BADR E00596 possible)")
+            else:
                 hp.sleep(0.5)
-            except Exception as e:
-                print(f"      ⚠️  Erreur saisie lieu de chargement: {e}")
-                # Continuer même si le lieu échoue
         else:
             print("      ⚠️  Pas de lieu de chargement dans le fichier shipper")
         
@@ -5409,13 +6658,13 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                                     hp.sleep(3)
                                 except Exception as nav_err:
                                     print(f"         ⚠️  Erreur navigation: {nav_err}")
-                                    # Fallback: navigation directe
+                                    # Fallback: retour via l'application puis /badr/Login (jamais hab_index.xhtml en direct)
                                     try:
-                                        driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
-                                        hp.sleep(3)
-                                        print("         ✓ Navigation directe vers accueil")
-                                    except:
-                                        pass
+                                        badr_return_to_home(driver, label="Retour à l'accueil (secours)")
+                                    except hp.BadrBlocked:
+                                        raise
+                                    except Exception as _sec_err:
+                                        print(f"         ⚠️  Retour accueil secours: {_sec_err}")
 
                                 return False
                             else:
@@ -5483,13 +6732,13 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                         hp.sleep(3)
                     except Exception as nav_err:
                         print(f"         ⚠️  Erreur navigation: {nav_err}")
-                        # Fallback: navigation directe
+                        # Fallback: retour via l'application puis /badr/Login (jamais hab_index.xhtml en direct)
                         try:
-                            driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
-                            hp.sleep(3)
-                            print("         ✓ Navigation directe vers accueil")
-                        except:
-                            pass
+                            badr_return_to_home(driver, label="Retour à l'accueil (secours)")
+                        except hp.BadrBlocked:
+                            raise
+                        except Exception as _sec_err:
+                            print(f"         ⚠️  Retour accueil secours: {_sec_err}")
                     
                     return False
             
@@ -7624,17 +8873,12 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
             return_to_home_after_error(driver)
             return False
         
-        # ED.1.2: Sélectionner la première suggestion
-        try:
-            bureau_suggestion = wait.until(
-                EC.element_to_be_clickable((By.CSS_SELECTOR, "div#rootForm\\:bureauCmbId_INPUT_panel li.ui-autocomplete-item"))
-            )
-            bureau_suggestion.click()
-            print("      ✓ Suggestion bureau sélectionnée")
-            hp.sleep(1)
-        except Exception as e:
-            print(f"      ❌ Erreur sélection suggestion: {e}")
+        # ED.1.2: Sélectionner la première suggestion (nouvelles tentatives + repli JavaScript)
+        if not _select_autocomplete_suggestion(driver, bureau_input, "301", "Bureau"):
+            print("      ❌ Erreur sélection suggestion: suggestion bureau introuvable")
             return False
+        print("      ✓ Suggestion bureau sélectionnée")
+        hp.sleep(1)
         
         # ED.1.3: Valider la sélection du bureau
         try:
@@ -7733,24 +8977,18 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
         
         # ED.2.6: Entrer le lieu de chargement (with autocomplete)
         if shipper_data.get('loading_location'):
-            try:
-                lieu_input = wait.until(
-                    EC.presence_of_element_located((By.ID, "mainTab:form1:lieuChargementCmbId_INPUT_input"))
-                )
-                lieu_input.clear()
-                lieu_input.send_keys(shipper_data['loading_location'])
-                print(f"      ✓ Lieu de chargement: {shipper_data['loading_location']}")
-                hp.sleep(1)
-                
-                # Sélectionner la première suggestion
-                lieu_suggestion = wait.until(
-                    EC.element_to_be_clickable((By.CSS_SELECTOR, "div#mainTab\\:form1\\:lieuChargementCmbId_INPUT_panel li.ui-autocomplete-item"))
-                )
-                lieu_suggestion.click()
-                print("      ✓ Suggestion lieu sélectionnée")
+            lieu_ok = _select_autocomplete_text(
+                driver,
+                (By.ID, "mainTab:form1:lieuChargementCmbId_INPUT_input"),
+                shipper_data['loading_location'],
+                "Lieu de chargement",
+            )
+            if not lieu_ok:
+                print("      ⚠️  Lieu de chargement non sélectionné (champ vide → erreur BADR E00596 possible)")
+            else:
                 hp.sleep(0.5)
-            except Exception as e:
-                print(f"      ⚠️  Erreur saisie lieu de chargement: {e}")
+        else:
+            print("      ⚠️  Pas de lieu de chargement dans le fichier shipper")
         
         # ==================================================================
         # ÉTAPE ED.3: Validation et Gestion des Erreurs (EXACT COPY from create_etat_depotage)
@@ -9274,64 +10512,94 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         # ==================================================================
         print("\n   📑 Navigation vers l'onglet 'Articles'...")
         
-        # Attendre que le blocker UI disparaisse si présent
+        # Attendre que le voile UI (BlockUI « Traitement en cours… ») disparaisse : cadre courant
+        # ET document racine (viewBlock de hab_index.xhtml, qui couvre toute l'iframe).
+        wait_for_ui_blocker_disappear(driver, timeout=5)
+        hp.sleep(1)
+
+        # Attendre la fin des requêtes AJAX en vol (ex. mise à jour PrimeFaces déclenchée par
+        # le choix du crédit d'enlèvement) : ne pas cliquer l'onglet pendant une mise à jour.
         try:
-            WebDriverWait(driver, 5).until_not(
-                EC.presence_of_element_located((By.CSS_SELECTOR, "div.ui-blockui[style*='display: block']"))
-            )
-            hp.sleep(1)
-        except:
-            hp.sleep(2)  # Fallback: attendre 2 secondes
+            _wait_ajax_idle(driver, timeout=5)
+        except hp.BadrBlocked:
+            raise
+        except Exception:
+            pass
         
-        # Tentative avec retry et fallback JavaScript
+        # Tentative avec retry + VÉRIFICATION que l'onglet est réellement activé
+        # (panneau #mainTab:tab1 affiché). Sans cette vérification, un clic qui n'activait
+        # pas l'onglet laissait attendre 15 s l'input d'upload (absent du DOM) puis
+        # déclenchait un retour à l'accueil en navigation directe → rejet F5.
         max_retries = 3
         articles_navigation_success = False
         for attempt in range(max_retries):
             try:
+                wait_for_ui_blocker_disappear(driver, timeout=5)
+                _wait_ajax_idle(driver, timeout=3)
+                for _btn in driver.find_elements(By.CSS_SELECTOR, "a.ui-messages-close"):
+                    try:
+                        if _btn.is_displayed():
+                            _btn.click()
+                            hp.sleep(0.25)
+                    except Exception:
+                        pass
                 articles_tab = wait.until(
                     EC.presence_of_element_located((By.CSS_SELECTOR, "a[href='#mainTab:tab1']"))
                 )
-                
-                # Vérifier que le blocker n'est pas présent
-                blockers = driver.find_elements(By.CSS_SELECTOR, "div.ui-blockui[style*='display: block']")
-                if blockers:
-                    print(f"      ⏳ Blocker UI encore visible, attente... (tentative {attempt + 1}/{max_retries})")
-                    hp.sleep(2)
-                    continue
-                
                 # Scroll pour s'assurer que l'élément est visible
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", articles_tab)
                 hp.sleep(0.5)
-                
-                # Tenter le clic avec Selenium
-                articles_tab.click()
-                print("      ✓ Onglet 'Articles' cliqué")
-                hp.sleep(2)
-                articles_navigation_success = True
-                break  # Succès, sortir de la boucle
-                
-            except Exception as e:
+                # Ne jamais cliquer (ni en JS) à travers le voile « Traitement en cours… » :
+                # un humain attend qu'il parte. Le clic JS contournerait l'overlay et
+                # enverrait la requête de l'onglet pendant que la page est bloquée.
+                _voiles = _visible_blockers(driver)
+                if _voiles:
+                    print(f"      ⏳ Voile « Traitement en cours… » encore affiché ({', '.join(_voiles)[:110]}) —"
+                          f" clic différé (tentative {attempt + 1}/{max_retries})")
+                    if attempt < max_retries - 1:
+                        hp.sleep(2)
+                        continue
+                    break
                 if attempt < max_retries - 1:
-                    print(f"      ⏳ Erreur clic (tentative {attempt + 1}/{max_retries}): {str(e)[:100]}")
-                    hp.sleep(2)
+                    articles_tab.click()
+                    print(f"      ✓ Onglet 'Articles' cliqué (tentative {attempt + 1}/{max_retries})")
                 else:
                     # Dernière tentative avec JavaScript
-                    print(f"      ⚠️  Selenium échoué, utilisation de JavaScript...")
-                    try:
-                        articles_tab = driver.find_element(By.CSS_SELECTOR, "a[href='#mainTab:tab1']")
-                        driver.execute_script("arguments[0].click();", articles_tab)
-                        print("      ✓ Onglet 'Articles' cliqué (via JavaScript)")
-                        hp.sleep(2)
-                        articles_navigation_success = True
-                        break
-                    except Exception as js_error:
-                        print(f"      ❌ Erreur navigation vers 'Articles' (toutes méthodes échouées): {js_error}")
-                        return False
-        
+                    print("      ⚠️  Selenium échoué, utilisation de JavaScript...")
+                    driver.execute_script("arguments[0].click();", articles_tab)
+                    print("      ✓ Onglet 'Articles' cliqué (via JavaScript)")
+                hp.sleep(2)
+                wait_for_ui_blocker_disappear(driver, timeout=5)
+                _chk = _frame_probe(driver) or {}
+                if _chk.get('login'):
+                    print("      🔐 Le cadre courant affiche la page de connexion (session expirée ?)")
+                    return False
+                try:
+                    panel_ok = driver.find_element(By.ID, "mainTab:tab1").is_displayed()
+                except Exception:
+                    panel_ok = False
+                if panel_ok:
+                    print("      ✓ Onglet 'Articles' actif (panneau mainTab:tab1 affiché)")
+                    articles_navigation_success = True
+                    break
+                print(f"      ⚠️  Onglet 'Articles' non activé (tentative {attempt + 1}/{max_retries})")
+                hp.sleep(1)
+            except hp.BadrBlocked:
+                raise
+            except Exception as e:
+                print(f"      ⏳ Erreur clic (tentative {attempt + 1}/{max_retries}): {str(e)[:120]}")
+                hp.sleep(2)
+
         if not articles_navigation_success:
-            print(f"      ❌ Échec navigation vers 'Articles' après {max_retries} tentatives")
+            print("      ❌ Échec navigation vers l'onglet 'Articles' après 3 tentatives — diagnostic :")
+            _diag = _frame_probe(driver) or {}
+            print(f"         • cadre: {str(_diag.get('url', ''))[:130]} | titre: {str(_diag.get('title', ''))[:80]}")
+            print(f"         • onglets: {', '.join(_diag.get('tabs') or []) or '(aucun)'}")
+            print(f"         • extrait: {str(_diag.get('body', ''))[:200]!r}")
+            _vb = _visible_blockers(driver)
+            print(f"         • voiles visibles: {', '.join(_vb) if _vb else '(aucun)'}")
             return False
-        
+
         # ==================================================================
         # ÉTAPE 3: Upload du fichier Excel correspondant (Sheet X.xlsx)
         # ==================================================================
@@ -9350,12 +10618,9 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             # NETTOYAGE: Retourner à l'accueil avant de quitter
             print("\n   🏠 Nettoyage: Retour à l'accueil...")
             try:
-                driver.switch_to.default_content()
-                hp.sleep(1)
-                # Rafraîchir la page pour revenir à l'état initial
-                driver.get(driver.current_url.split('#')[0])
-                hp.sleep(2)
-                print("      ✓ Retour à l'état initial")
+                badr_return_to_home(driver, label="Nettoyage: retour à l'accueil")
+            except hp.BadrBlocked:
+                raise
             except Exception as cleanup_err:
                 print(f"      ⚠️  Erreur nettoyage: {cleanup_err}")
             
@@ -9363,26 +10628,34 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         
         print(f"      ✓ Fichier trouvé: {os.path.basename(sheet_file_path)}")
         
-        # Upload du fichier
+        # Upload du fichier — attente robuste (ID historique puis repli input[type=file])
         try:
-            file_input = wait.until(
-                EC.presence_of_element_located((By.ID, "mainTab:form1:idFileUploadWidgetVar_input"))
-            )
-            
+            file_input, _fsel, _fail = _wait_upload_input(driver, timeout=12)
+            if file_input is None:
+                print(f"      ❌ Input d'upload introuvable ({_fail}) — diagnostic :")
+                _diag = _frame_probe(driver) or {}
+                print(f"         • cadre: {str(_diag.get('url', ''))[:130]} | titre: {str(_diag.get('title', ''))[:80]}")
+                print(f"         • onglets: {', '.join(_diag.get('tabs') or []) or '(aucun)'}")
+                print(f"         • extrait: {str(_diag.get('body', ''))[:200]!r}")
+                return False
+            print(f"      ✓ Champ fichier trouvé: {_fsel}")
+
             # Convertir le chemin en chemin absolu Windows
             absolute_path = os.path.abspath(sheet_file_path)
             print(f"        Chemin absolu: {absolute_path}")
-            
+
             file_input.send_keys(absolute_path)
             print(f"      ✓ Fichier uploadé: {os.path.basename(sheet_file_path)}")
-            
+
             # Attendre que l'upload soit traité
             hp.sleep(3)
-            
+
+        except hp.BadrBlocked:
+            raise
         except Exception as e:
             print(f"      ❌ Erreur upload fichier: {e}")
             return False
-        
+
         # ==================================================================
         # ÉTAPE 4: Validation du nombre total de positions
         # ==================================================================
@@ -9460,24 +10733,10 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         
         # ÉTAPE 5.2: Naviguer vers "Demandes diverses"
         print("\n   📋 Navigation vers l'onglet 'Demandes diverses'...")
-        try:
-            demandes_diverses_tab = wait.until(
-                EC.element_to_be_clickable((By.CSS_SELECTOR, "a[href='#mainTab:tab4']"))
-            )
-            # Essayer le clic normal
-            try:
-                demandes_diverses_tab.click()
-                print("      ✓ Onglet 'Demandes diverses' cliqué")
-            except Exception as click_error:
-                print(f"      ⚠️  Clic normal intercepté, utilisation de JavaScript...")
-                # Utiliser JavaScript si le clic est intercepté
-                driver.execute_script("arguments[0].click();", demandes_diverses_tab)
-                print("      ✓ Onglet 'Demandes diverses' cliqué (via JavaScript)")
-            hp.sleep(2)
-        except Exception as e:
-            print(f"      ❌ Erreur navigation vers 'Demandes diverses': {e}")
+        if not switch_to_declaration_tab(driver, "tab4", "Demandes diverses"):
+            print("      ❌ Onglet 'Demandes diverses' NON activé — arrêt de ce DUM")
             return False
-        
+
         # ÉTAPE 5.3: Cliquer sur le lien "Autre(01)"
         print("\n   🔗 Clic sur 'Autre(01)'...")
         try:
@@ -9639,58 +10898,10 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         # ÉTAPE 6: Naviguer vers "Moyen de transport"
         # ==================================================================
         print("\n   🚚 Navigation vers l'onglet 'Moyen de transport'...")
-        
-        # Attendre que le blocker UI disparaisse complètement
-        try:
-            wait.until(
-                EC.invisibility_of_element_located((By.CSS_SELECTOR, "div.ui-blockui"))
-            )
-            hp.sleep(1)
-        except:
-            hp.sleep(2)  # Fallback: attendre 2 secondes
-        
-        # Tentative avec retry et fallback JavaScript
-        max_retries = 3
-        for attempt in range(max_retries):
-            try:
-                moyen_transport_tab = wait.until(
-                    EC.presence_of_element_located((By.CSS_SELECTOR, "a[href='#mainTab:tab11']"))
-                )
-                
-                # Vérifier que le blocker n'est pas présent
-                blockers = driver.find_elements(By.CSS_SELECTOR, "div.ui-blockui[style*='display: block']")
-                if blockers:
-                    print(f"      ⏳ Blocker UI encore visible, attente... (tentative {attempt + 1}/{max_retries})")
-                    hp.sleep(2)
-                    continue
-                
-                # Scroll pour s'assurer que l'élément est visible
-                driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", moyen_transport_tab)
-                hp.sleep(0.5)
-                
-                # Tenter le clic avec Selenium
-                moyen_transport_tab.click()
-                print("      ✓ Onglet 'Moyen de transport' cliqué")
-                hp.sleep(2)
-                break  # Succès, sortir de la boucle
-                
-            except Exception as e:
-                if attempt < max_retries - 1:
-                    print(f"      ⏳ Erreur clic (tentative {attempt + 1}/{max_retries}): {str(e)[:100]}")
-                    hp.sleep(2)
-                else:
-                    # Dernière tentative avec JavaScript
-                    print(f"      ⚠️  Selenium échoué, utilisation de JavaScript...")
-                    try:
-                        moyen_transport_tab = driver.find_element(By.CSS_SELECTOR, "a[href='#mainTab:tab11']")
-                        driver.execute_script("arguments[0].click();", moyen_transport_tab)
-                        print("      ✓ Onglet 'Moyen de transport' cliqué (via JavaScript)")
-                        hp.sleep(2)
-                        break
-                    except Exception as js_error:
-                        print(f"      ❌ Erreur navigation vers 'Moyen de transport' (toutes méthodes échouées): {js_error}")
-                        return False
-        
+        if not switch_to_declaration_tab(driver, "tab11", "Moyen de transport"):
+            print("      ❌ Onglet 'Moyen de transport' NON activé — arrêt de ce DUM")
+            return False
+
         # ÉTAPE 6.1: Cocher "Sans moyen de transport"
         print("\n   ☑️  Activation 'Sans moyen de transport'...")
         try:
@@ -9912,30 +11123,10 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             
             # PDS.1: Naviguer vers l'onglet "Préapurement DS"
             print("\n   📑 Navigation vers l'onglet 'Préapurement DS'...")
-            try:
-                # Attendre que le blocker UI disparaisse
-                wait_for_ui_blocker_disappear(driver, timeout=10)
-                hp.sleep(1)
-                
-                preapurement_tab = wait.until(
-                    EC.element_to_be_clickable((By.CSS_SELECTOR, "a[href='#mainTab:tab3']"))
-                )
-                preapurement_tab.click()
-                print("      ✓ Onglet 'Préapurement DS' cliqué")
-                hp.sleep(2)
-            except Exception as e:
-                print(f"      ❌ Erreur navigation 'Préapurement DS': {e}")
-                # Retry avec JavaScript si le clic échoue
-                try:
-                    print("      🔄 Tentative avec JavaScript...")
-                    driver.execute_script("arguments[0].click();", 
-                        driver.find_element(By.CSS_SELECTOR, "a[href='#mainTab:tab3']"))
-                    print("      ✓ Onglet 'Préapurement DS' cliqué (JS)")
-                    hp.sleep(2)
-                except Exception as js_err:
-                    print(f"      ❌ Échec retry JavaScript: {js_err}")
-                    return False
-            
+            if not switch_to_declaration_tab(driver, "tab3", "Préapurement DS"):
+                print("         ❌ Onglet 'Préapurement DS' NON activé — arrêt de ce DUM")
+                return False
+
             # PDS.2: Cliquer sur "Nouveau"
             print("\n   ➕ Création d'un nouveau préapurement...")
             try:
@@ -10171,27 +11362,16 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                         # For subsequent lots, also fill loading location
                         if loading_location:
                             try:
-                                lieu_input = wait.until(
-                                    EC.presence_of_element_located((By.XPATH, "//input[contains(@id, 'lieuChargCmb') or contains(@name, 'lieuChargCmb')]"))
+                                lieu_ok = _select_autocomplete_text(
+                                    driver,
+                                    (By.XPATH, "//input[contains(@id, 'lieuChargCmb') or contains(@name, 'lieuChargCmb')]"),
+                                    loading_location,
+                                    "Lieu chargement",
                                 )
-                                lieu_input.clear()
-                                lieu_input.send_keys(loading_location)
-                                print(f"         ✓ Lieu chargement: {loading_location}")
-                                hp.sleep(2)
-                                
-                                # Sélectionner la première suggestion
-                                try:
-                                    lieu_suggestion = wait.until(
-                                        EC.element_to_be_clickable((By.CSS_SELECTOR, "li.ui-autocomplete-item"))
-                                    )
-                                    lieu_suggestion.click()
-                                    print("         ✓ Suggestion lieu sélectionnée")
-                                    hp.sleep(1)
-                                except:
-                                    print("         ⚠️  Aucune suggestion trouvée, on continue...")
+                                if not lieu_ok:
+                                    print("         ⚠️  Lieu chargement non sélectionné (champ vide → erreur BADR à la validation)")
                             except Exception as e:
                                 print(f"         ⚠️  Erreur saisie lieu chargement: {e}")
-                        
                     except Exception as e:
                         print(f"         ❌ Erreur ajout nouveau préapurement: {e}")
                         return False
@@ -10199,24 +11379,14 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
                 # Lieu de chargement (pour le premier lot seulement)
                 if lot_idx == 0 and loading_location:
                     try:
-                        lieu_input = wait.until(
-                            EC.presence_of_element_located((By.XPATH, "//input[contains(@id, 'lieuChargCmb') or contains(@name, 'lieuChargCmb')]"))
+                        lieu_ok = _select_autocomplete_text(
+                            driver,
+                            (By.XPATH, "//input[contains(@id, 'lieuChargCmb') or contains(@name, 'lieuChargCmb')]"),
+                            loading_location,
+                            "Lieu chargement",
                         )
-                        lieu_input.clear()
-                        lieu_input.send_keys(loading_location)
-                        print(f"         ✓ Lieu chargement: {loading_location}")
-                        hp.sleep(2)
-                        
-                        # Sélectionner la première suggestion
-                        try:
-                            lieu_suggestion = wait.until(
-                                EC.element_to_be_clickable((By.CSS_SELECTOR, "li.ui-autocomplete-item"))
-                            )
-                            lieu_suggestion.click()
-                            print("         ✓ Suggestion lieu sélectionnée")
-                            hp.sleep(1)
-                        except:
-                            print("         ⚠️  Aucune suggestion trouvée, on continue...")
+                        if not lieu_ok:
+                            print("         ⚠️  Lieu chargement non sélectionné (champ vide → erreur BADR à la validation)")
                     except Exception as e:
                         print(f"         ⚠️  Erreur saisie lieu chargement: {e}")
                 
@@ -10414,17 +11584,10 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             
             # Retourner à l'onglet Moyen de transport pour continuer le workflow normal
             print("\n   🔙 Retour à l'onglet 'Moyen de transport'...")
-            try:
-                moyen_transport_tab = wait.until(
-                    EC.element_to_be_clickable((By.CSS_SELECTOR, "a[href='#mainTab:tab11']"))
-                )
-                moyen_transport_tab.click()
-                print("      ✓ Retour à 'Moyen de transport'")
-                hp.sleep(2)
-            except Exception as e:
-                print(f"      ❌ Erreur retour Moyen de transport: {e}")
+            if not switch_to_declaration_tab(driver, "tab11", "Moyen de transport"):
+                print("         ❌ Retour 'Moyen de transport' NON activé — arrêt de ce DUM")
                 return False
-        
+
         # ==================================================================
         # ÉTAPE 6.5: Cliquer sur "SAUVEGARDER" avant de naviguer vers Documents
         # ==================================================================
@@ -10437,15 +11600,23 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             sauvegarder_btn.click()
             print("      ✓ Bouton 'SAUVEGARDER' cliqué")
             
-            # Attendre que l'overlay de blocage disparaisse après la sauvegarde
+            # Attendre la VRAIE fin de la sauvegarde : voile BlockUI + requêtes AJAX
+            # (l'ancien wait_for_ui_blocker_disappear rendait True en ~3 ms, avant que BADR
+            #  n'affiche le voile → erreurs lues avant la réponse serveur, onglet cliqué
+            #  pendant le re-rendu du formulaire → clic perdu)
             print("      ⏳ Attente de la fin de la sauvegarde...")
-            if wait_for_ui_blocker_disappear(driver, timeout=10):
-                print("      ✓ Sauvegarde terminée (blocker disparu)")
-                hp.sleep(2)  # Pause supplémentaire pour stabilité
+            save_done, save_busy = _wait_save_ajax_complete(driver, timeout=25.0, start_timeout=3.0)
+            if save_done:
+                print("      ✓ Sauvegarde terminée (voile et requêtes AJAX terminés)")
+                hp.sleep(1.5)  # Pause supplémentaire pour stabilité
+            elif save_busy:
+                print("      ⚠️  Timeout attente sauvegarde — on vérifie le résultat avant d'aller plus loin")
+                hp.sleep(2)
             else:
-                print("      ⚠️  Timeout blocker - continuons quand même")
-                hp.sleep(5)  # Fallback plus long
-            
+                print("      ⚠️  Aucune requête de sauvegarde détectée — le clic SAUVEGARDER a peut-être été manqué")
+                hp.sleep(3)  # Laisse la main au serveur avant de lire les messages d'erreur
+            _wait_ajax_idle(driver, timeout=10)
+
             # ==================================================================
             # VÉRIFIER SI LA SAUVEGARDE A RÉUSSI
             # ==================================================================
@@ -10563,27 +11734,10 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         # ÉTAPE 7: Naviguer vers "Documents" et uploader les fichiers
         # ==================================================================
         print("\n   📄 Navigation vers l'onglet 'Documents'...")
-        try:
-            # Attendre que l'onglet Documents soit cliquable (sans overlay)
-            documents_tab = wait.until(
-                EC.element_to_be_clickable((By.CSS_SELECTOR, "a[href='#mainTab:tab7']"))
-            )
-            
-            # Essayer le clic normal
-            try:
-                documents_tab.click()
-                print("      ✓ Onglet 'Documents' cliqué")
-            except Exception as click_error:
-                print(f"      ⚠️  Clic normal intercepté, utilisation de JavaScript...")
-                # Utiliser JavaScript si le clic est intercepté
-                driver.execute_script("arguments[0].click();", documents_tab)
-                print("      ✓ Onglet 'Documents' cliqué (via JavaScript)")
-            
-            hp.sleep(2)
-        except Exception as e:
-            print(f"      ❌ Erreur navigation vers 'Documents': {e}")
+        if not switch_to_declaration_tab(driver, "tab7", "Documents"):
+            print("      ❌ Onglet 'Documents' NON activé — arrêt de ce DUM")
             return False
-        
+
         # ==================================================================
         # ÉTAPE 7.1: Premier Upload - Document LTA
         # ==================================================================
@@ -12050,24 +13204,11 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         # NETTOYAGE CRITIQUE: S'assurer de sortir de l'iframe et revenir à l'état initial
         print("\n   🧹 Nettoyage après erreur...")
         try:
-            # 1. Sortir de l'iframe
-            driver.switch_to.default_content()
-            print("      ✓ Sorti de l'iframe")
-            
-            # 2. Rafraîchir la page pour revenir à l'accueil
-            driver.get(driver.current_url.split('#')[0])
-            hp.sleep(3)
-            print("      ✓ Page rafraîchie, retour à l'état initial")
-            
+            badr_return_to_home(driver, label="Nettoyage après erreur")
+        except hp.BadrBlocked:
+            raise
         except Exception as cleanup_err:
             print(f"      ⚠️  Erreur nettoyage: {cleanup_err}")
-            # Dernière tentative: recharger complètement la page d'accueil
-            try:
-                driver.get("https://badr.douane.gov.ma:40444/badr/")
-                hp.sleep(3)
-                print("      ✓ Rechargement complet de la page d'accueil")
-            except:
-                pass
         
         return False
 
@@ -12180,22 +13321,16 @@ def process_lta_folder(driver, lta_folder_path, lta_name):
                 print(f"      ❌ Erreur retour accueil (bouton): {e}")
                 traceback.print_exc()
                 
-                # FALLBACK: Naviguer directement vers la page d'accueil
-                print("      🔄 Fallback: Navigation directe vers l'accueil...")
+                # FALLBACK: retour via l'application puis /badr/Login (jamais hab_index.xhtml en direct)
                 try:
-                    driver.switch_to.default_content()
-                    print("      ✓ Sorti de l'iframe")
-                    
-                    driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
-                    print("      ✓ Navigation vers l'accueil réussie (URL directe)")
-                    hp.sleep(3)  # Attendre le chargement de la page
+                    badr_return_to_home(driver, label="Retour à l'accueil (secours)")
+                except hp.BadrBlocked:
+                    raise
                 except Exception as e2:
-                    print(f"      ❌ Erreur navigation directe: {e2}")
-                    # Essayer quand même de sortir de l'iframe
+                    print(f"      ❌ Erreur retour accueil (secours): {e2}")
                     try:
                         driver.switch_to.default_content()
-                        print("      ⚠️  Sorti de l'iframe malgré l'erreur")
-                    except:
+                    except Exception:
                         pass
         else:
             print("\n⏭️  LTA sans référence DS MEAD (ligne 2 absente)")
@@ -12279,24 +13414,34 @@ def create_declaration(driver):
         # ÉTAPE 0: Ouvrir le menu "DEDOUANEMENT" (collapsible)
         print("\n📂 Ouverture du menu 'DEDOUANEMENT'...")
         
-        # Chercher et cliquer sur "DEDOUANEMENT" pour l'ouvrir
+        # Chercher et cliquer sur "DEDOUANEMENT" pour l'ouvrir — SAUF s'il est déjà ouvert
+        # (nouvelle tentative sans rechargement de la page d'accueil : re-cliquer le h3
+        # replierait le menu et « Créer une déclaration » redeviendrait invisible).
         dedouanement_clicked = False
+        try:
+            _panel_ded = driver.find_elements(By.ID, "_2000")
+            if _panel_ded and _panel_ded[0].is_displayed():
+                print("   ℹ️  Menu 'DEDOUANEMENT' déjà ouvert — pas de re-clic")
+                dedouanement_clicked = True
+        except Exception:
+            pass
         
         # Méthode 1: Par h3 avec classe ui-panelmenu-header contenant "DEDOUANEMENT"
-        try:
-            print("   Tentative 1: Recherche par h3.ui-panelmenu-header...")
-            # Chercher le <a> dans le <h3> qui contient "DEDOUANEMENT"
-            dedouanement_link = wait.until(
-                EC.element_to_be_clickable((By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]//a[contains(text(), 'DEDOUANEMENT')]"))
-            )
-            driver.execute_script("arguments[0].scrollIntoView(true);", dedouanement_link)
-            hp.sleep(0.5)
-            dedouanement_link.click()
-            print("✓ Menu 'DEDOUANEMENT' cliqué!")
-            dedouanement_clicked = True
-            hp.sleep(2)  # Attendre l'animation du menu
-        except Exception as e:
-            print(f"   ❌ Méthode 1 échouée: {e}")
+        if not dedouanement_clicked:
+            try:
+                print("   Tentative 1: Recherche par h3.ui-panelmenu-header...")
+                # Chercher le <a> dans le <h3> qui contient "DEDOUANEMENT"
+                dedouanement_link = wait.until(
+                    EC.element_to_be_clickable((By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]//a[contains(text(), 'DEDOUANEMENT')]"))
+                )
+                driver.execute_script("arguments[0].scrollIntoView(true);", dedouanement_link)
+                hp.sleep(0.5)
+                dedouanement_link.click()
+                print("✓ Menu 'DEDOUANEMENT' cliqué!")
+                dedouanement_clicked = True
+                hp.sleep(2)  # Attendre l'animation du menu
+            except Exception as e:
+                print(f"   ❌ Méthode 1 échouée: {e}")
         
         # Méthode 2: Cliquer directement sur le h3
         if not dedouanement_clicked:
@@ -12398,6 +13543,9 @@ def create_declaration(driver):
             
             # Attendre un peu pour que le contenu de l'iframe se charge
             hp.sleep(2)
+            # Page de refus F5 servie dans l'iframe ? + hook XHR (réponse AJAX F5)
+            _check_current_frame_block(driver)
+            hp.check_page(driver)
         except Exception as e:
             print(f"   ❌ Erreur lors du basculement vers l'iframe: {e}")
             print("   ⚠️  Tentative sans iframe...")
@@ -12413,6 +13561,8 @@ def create_declaration(driver):
             print("   ✓ Champ Bureau trouvé")
         except Exception as e:
             print(f"   ❌ Champ Bureau non trouvé: {e}")
+            # Page de refus F5 dans l'iframe (blocage) plutôt qu'un simple retard ?
+            _check_current_frame_block(driver)
             print("   🔍 Recherche d'inputs alternatifs...")
             
             # Essayer de trouver tous les inputs
@@ -12437,12 +13587,11 @@ def create_declaration(driver):
         print("✓ Valeur '301' saisie dans Bureau")
         hp.sleep(2)  # Attendre les suggestions
         
-        # Cliquer sur la suggestion
+        # Cliquer sur la suggestion (nouvelles tentatives : re-saisie, clic JavaScript, clavier)
         print("   Clic sur la suggestion Bureau...")
-        bureau_suggestion = wait.until(
-            EC.element_to_be_clickable((By.CSS_SELECTOR, "li.ui-autocomplete-item[data-item-value*='301']"))
-        )
-        bureau_suggestion.click()
+        if not _select_autocomplete_suggestion(driver, bureau_input, "301", "Bureau"):
+            print("   ❌ Suggestion Bureau introuvable après plusieurs tentatives — abandon de la création")
+            return False
         print("✓ Bureau sélectionné")
         hp.sleep(1)
         
@@ -12460,51 +13609,9 @@ def create_declaration(driver):
         print("✓ Valeur '010' saisie dans Régime")
         hp.sleep(2)  # Attendre les suggestions
         
-        # Cliquer sur la suggestion avec retry et fallback JavaScript
+        # Cliquer sur la suggestion (nouvelles tentatives : re-saisie, clic JavaScript, clavier)
         print("   Clic sur la suggestion Régime...")
-        regime_selected = False
-        
-        for attempt in range(3):
-            try:
-                if attempt > 0:
-                    print(f"      🔄 Tentative {attempt + 1}/3 pour sélectionner Régime...")
-                    hp.sleep(1)
-                
-                regime_suggestion = wait.until(
-                    EC.element_to_be_clickable((By.CSS_SELECTOR, "li.ui-autocomplete-item[data-item-value*='010']"))
-                )
-                print(f"      ✓ Suggestion Régime trouvée (tentative {attempt + 1})")
-                
-                # Essayer clic normal
-                try:
-                    regime_suggestion.click()
-                    print(f"      ✅ SUCCÈS: Régime sélectionné (méthode Selenium, tentative {attempt + 1})")
-                    regime_selected = True
-                    break
-                except Exception as click_err:
-                    print(f"      ⚠️  Clic Selenium échoué: {click_err}")
-                    print(f"      🔄 Passage à JavaScript fallback...")
-                    driver.execute_script("arguments[0].click();", regime_suggestion)
-                    print(f"      ✅ SUCCÈS: Régime sélectionné (méthode JavaScript, tentative {attempt + 1})")
-                    regime_selected = True
-                    break
-                    
-            except Exception as e:
-                if attempt < 2:
-                    print(f"      ❌ Tentative {attempt + 1} échouée: {e}")
-                    # Essayer avec XPath alternatif
-                    try:
-                        regime_suggestion_alt = driver.find_element(By.XPATH, "//li[@class='ui-autocomplete-item' and contains(@data-item-value, '010')]")
-                        driver.execute_script("arguments[0].click();", regime_suggestion_alt)
-                        print(f"      ✅ SUCCÈS: Régime sélectionné (méthode JavaScript XPath, tentative {attempt + 1})")
-                        regime_selected = True
-                        break
-                    except:
-                        pass
-                else:
-                    print(f"      ❌ Échec sélection Régime après 3 tentatives: {e}")
-        
-        if not regime_selected:
+        if not _select_autocomplete_suggestion(driver, regime_input, "010", "Régime"):
             print("      ⚠️  Impossible de sélectionner Régime, continuation avec valeur saisie...")
         
         hp.sleep(1)
@@ -13044,13 +14151,9 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
                 # Return to home after each partial
                 print(f"\n🏠 Retour à l'accueil...")
                 try:
-                    driver.switch_to.default_content()
-                    print("      ✓ Sorti de l'iframe")
-                    
-                    driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
-                    print("      ✓ Navigation directe vers l'accueil")
-                    hp.sleep(3)
-                    print("      ✓ Retour à l'accueil réussi")
+                    badr_return_to_home(driver, label="Retour à l'accueil")
+                except hp.BadrBlocked:
+                    raise
                 except Exception as e:
                     print(f"      ❌ Erreur retour accueil: {e}")
                     traceback.print_exc()
@@ -13150,15 +14253,9 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
         # Return to home
         print("\n🏠 Retour à l'accueil...")
         try:
-            # Méthode directe: Navigation vers l'accueil (plus fiable que le bouton)
-            driver.switch_to.default_content()
-            print("      ✓ Sorti de l'iframe")
-            
-            driver.get("https://badr.douane.gov.ma:40444/badr/views/hab/hab_index.xhtml")
-            print("      ✓ Navigation directe vers l'accueil")
-            hp.sleep(3)
-            print("      ✓ Retour à l'accueil réussi")
-            
+            badr_return_to_home(driver, label="Retour à l'accueil")
+        except hp.BadrBlocked:
+            raise
         except Exception as e:
             print(f"      ❌ Erreur retour accueil: {e}")
             traceback.print_exc()
@@ -13336,6 +14433,12 @@ def process_lta_folder_dum_only(driver, lta_folder_path, lta_name):
 
                             # Return to home before retry
                             return_to_home_after_error(driver)
+
+                            # Session expirée pendant l'erreur ? (reconnexion unique par run)
+                            try:
+                                ensure_badr_session(driver)
+                            except (hp.BadrBlocked, SystemExit):
+                                raise
 
                             # Attente exponentielle avant de retenter (30 s, 2 min, 5 min)
                             hp.backoff_pause(dum_retry_count, f"DUM {i}")
@@ -13566,6 +14669,13 @@ if __name__ == "__main__":
         driver = connect_to_edge(debug_port)
         
         if driver:
+            # Couche furtive: souris/clavier CDP humains (AZERTY), cdc_* masqués, upload via dialogue
+            # natif, fallbacks JS du script convertis en actions humaines. Ne bloque jamais le workflow.
+            if hs is not None:
+                try:
+                    hs.install(driver, debug_port)
+                except Exception as _hs_err:
+                    print(f"⚠️  human_stealth non installé: {_hs_err}")
             # CONNEXION: Naviguer et se connecter
             if navigate_and_login(driver):
                 print("\n" + "="*70)
@@ -13830,13 +14940,23 @@ if __name__ == "__main__":
                 except:
                     pass
                 
+                # Fermeture propre du navigateur (le profil persistant n'est pas marqué « planté »)
+                if hs is not None and debug_port:
+                    try:
+                        hs.close_browser(debug_port)
+                    except Exception:
+                        pass
+                    hp.sleep(1)
                 # Attendre que tous les processus Edge soient terminés
                 print("🔄 Fermeture des processus Edge...")
                 force_kill_edge_processes()
                 hp.sleep(2)
                 
-                # Supprimer le profil avec retries
-                if os.path.exists(profile_path):
+                if is_persistent_profile_path(profile_path):
+                    print("🧹 Profil persistant conservé (cookies/session BADR réutilisés au prochain run)")
+                
+                # Supprimer le profil avec retries (jamais le profil persistant)
+                if os.path.exists(profile_path) and not is_persistent_profile_path(profile_path):
                     max_retries = 3
                     for retry in range(max_retries):
                         try:
