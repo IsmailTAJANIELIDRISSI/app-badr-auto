@@ -74,6 +74,19 @@ _CLICK_JS = ("(function(){var b=document.getElementById('connexionForm:login');"
 _SESS_JS = ("(function(){var a=document.getElementById('connexionForm:sessionConnexionId');"
             " if(!a) return 'nosess'; a.click(); return 'clicked';})()")
 
+# Centre de l'élément (pour un clic souris CDP fiable : le clic JS sur le lien de l'invite
+# « session active » n'a rien déclenché le 20/12 22:48, alors que le clic Selenium/humain a marché).
+_EL_RECT_JS = r"""
+(function(){
+  var e = document.getElementById(%s);
+  if (!e) return '';
+  try { e.scrollIntoView({block: 'center', inline: 'center'}); } catch (err) {}
+  var r = e.getBoundingClientRect();
+  if (!r.width || !r.height) return '';
+  return JSON.stringify({x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2)});
+})()
+"""
+
 
 class _CDP:
     """Client CDP minimal (une websocket sur la page)."""
@@ -171,6 +184,42 @@ def _wait(c, targets, timeout):
     return last
 
 
+def _click_trusted(c, el_id):
+    """Clic souris CDP (Input.dispatchMouseEvent) au centre de l'élément. False si absent."""
+    v = c.eval(_EL_RECT_JS % json.dumps(el_id))
+    if not v:
+        return False
+    try:
+        p = json.loads(v)
+    except Exception:
+        return False
+    x, y = p.get("x"), p.get("y")
+    c.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y,
+                                        "button": "none", "buttons": 0})
+    time.sleep(0.05)
+    c.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y,
+                                        "button": "left", "buttons": 1, "clickCount": 1})
+    time.sleep(0.05)
+    c.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y,
+                                        "button": "left", "buttons": 0, "clickCount": 1})
+    return True
+
+
+def _dismiss_session_prompt(c):
+    """Clique l'invite « session active » : clic souris CDP, puis clic JS si l'invite reste."""
+    _click_trusted(c, "connexionForm:sessionConnexionId")
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        time.sleep(0.5)
+        try:
+            s = _snap(c)
+        except Exception:
+            continue
+        if _classify(s) != "session":
+            return
+    c.eval(_SESS_JS)
+
+
 def prelogin(port, password, nav_timeout=45.0, click_timeout=30.0):
     """Connexion BADR par CDP brut (sans msedgedriver). True si la session est active."""
     if not password:
@@ -217,7 +266,7 @@ def prelogin(port, password, nav_timeout=45.0, click_timeout=30.0):
             return True
         if st == "session":
             print("   ⚠️  Invite « session active » → désactivation de l'ancienne session...")
-            c.eval(_SESS_JS)
+            _dismiss_session_prompt(c)
             s = _wait(c, {"login", "home"}, 20.0)
             st = _classify(s)
         if st != "login":
@@ -239,7 +288,7 @@ def prelogin(port, password, nav_timeout=45.0, click_timeout=30.0):
         while st == "session" and tries < 2:
             tries += 1
             print("   ⚠️  Session active détectée → désactivation de l'ancienne session...")
-            c.eval(_SESS_JS)
+            _dismiss_session_prompt(c)
             s = _wait(c, {"home", "login", "session"}, 20.0)
             st = _classify(s)
             if st == "login":
