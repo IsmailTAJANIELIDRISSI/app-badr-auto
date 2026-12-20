@@ -250,6 +250,55 @@ return {url: u, title: t, body: body, net: (window.__badrNetFails || 0) + tnet, 
 """
 
 _NET_HOOK_JS = """
+/* Capture des erreurs JS (window.onerror, promesses rejetees, console) : une exception
+   levee pendant le traitement d'une reponse AJAX empeche jQuery de decrementer
+   jQuery.active et de declencher ajaxComplete -> le voile BlockUI ne part jamais. */
+function __badrHookErrors(w) {
+  try {
+    if (!w || w.__badrErrHook || !w.addEventListener) return;
+    w.__badrErrHook = true;
+    w.__badrErr = w.__badrErr || [];
+    var push = function (o) {
+      try { w.__badrErr.push(o); while (w.__badrErr.length > 8) { w.__badrErr.shift(); } } catch (e) {}
+    };
+    w.addEventListener('error', function (ev) {
+      try {
+        if (!ev || (!ev.message && !ev.error)) return;  /* erreur de chargement de ressource */
+        push({t: Date.now(), m: String(ev.message || ev.error).slice(0, 300),
+              s: String(ev.filename || '').slice(0, 160), l: ev.lineno || 0, c: ev.colno || 0});
+      } catch (e) {}
+    });
+    w.addEventListener('unhandledrejection', function (ev) {
+      try {
+        var r = ev && ev.reason;
+        push({t: Date.now(), m: ('promesse rejetee: ' + String((r && (r.stack || r.message)) || r)).slice(0, 300),
+              s: '', l: 0, c: 0});
+      } catch (e) {}
+    });
+    try {
+      var c = w.console;
+      if (c && c.error) {
+        var ce = c.error;
+        c.error = function () {
+          try { push({t: Date.now(), m: ('console.error: ' + Array.prototype.slice.call(arguments).join(' ')).slice(0, 300), s: '', l: 0, c: 0}); } catch (e) {}
+          return ce.apply(c, arguments);
+        };
+      }
+      if (c && c.warn) {
+        var cw = c.warn;
+        c.warn = function () {
+          try {
+            var msg = Array.prototype.slice.call(arguments).join(' ');
+            if (/exception|error|erreur/i.test(msg)) {
+              push({t: Date.now(), m: ('console.warn: ' + msg).slice(0, 300), s: '', l: 0, c: 0});
+            }
+          } catch (e) {}
+          return cw.apply(c, arguments);
+        };
+      }
+    } catch (e) {}
+  } catch (e) {}
+}
 function __badrSrc(b) {
   /* Paramètres JSF utiles (source / execute / render / onglet), SANS le ViewState :
      dit quel composant a émis la requête refusée par F5. */
@@ -273,6 +322,10 @@ function __badrSrc(b) {
 if (!window.__badrNetHook) {
   window.__badrNetHook = true; window.__badrNetFails = 0; window.__badrF5 = 0; window.__badrInFlight = 0;
   window.__badrXhr = window.__badrXhr || [];
+  /* Anneau des 6 dernieres reponses XHR (tete + queue) : identifie la reponse dont le
+     traitement JS a jete (derniere reponse avant l'erreur). */
+  window.__badrRes = window.__badrRes || [];
+  __badrHookErrors(window);
   /* XHR EN COURS (envoyées, loadend pas encore reçu) : {id: {t, m, u, bi}} — nomme la
      requête qui bloque quand un voile BlockUI ne disparaît jamais. */
   window.__badrOpen = window.__badrOpen || {}; window.__badrSeq = window.__badrSeq || 0;
@@ -312,6 +365,15 @@ if (!window.__badrNetHook) {
       try {
         window.__badrXhr.push(e);
         while (window.__badrXhr.length > 100) { window.__badrXhr.shift(); }
+        if (e.n && e.n <= 600000) {
+          var rt = '';
+          try { if (x.responseType === '' || x.responseType === 'text') { rt = x.responseText || ''; } } catch (er3) {}
+          if (rt) {
+            window.__badrRes.push({t: t0, d: e.d, m: e.m, u: e.u, s: e.s, n: e.n, bi: bi,
+                                   head: rt.slice(0, 900), tail: rt.slice(-400)});
+            while (window.__badrRes.length > 6) { window.__badrRes.shift(); }
+          }
+        }
       } catch (er) {}
     });
     return send.apply(this, arguments);
@@ -324,6 +386,8 @@ try {
     var TW = window.top;
     TW.__badrNetHook = true; TW.__badrNetFails = 0; TW.__badrF5 = 0; TW.__badrInFlight = 0;
     TW.__badrXhr = TW.__badrXhr || [];
+    TW.__badrRes = TW.__badrRes || [];
+    __badrHookErrors(TW);
     TW.__badrOpen = TW.__badrOpen || {}; TW.__badrSeq = TW.__badrSeq || 0;
     var tOpen = TW.XMLHttpRequest.prototype.open;
     TW.XMLHttpRequest.prototype.open = function (m, u) {
@@ -356,6 +420,15 @@ try {
         try {
           TW.__badrXhr.push(e);
           while (TW.__badrXhr.length > 100) { TW.__badrXhr.shift(); }
+          if (e.n && e.n <= 600000) {
+            var trt = '';
+            try { if (x.responseType === '' || x.responseType === 'text') { trt = x.responseText || ''; } } catch (er3) {}
+            if (trt) {
+              TW.__badrRes.push({t: t0, d: e.d, m: e.m, u: e.u, s: e.s, n: e.n, bi: bi, top: 1,
+                                 head: trt.slice(0, 900), tail: trt.slice(-400)});
+              while (TW.__badrRes.length > 6) { TW.__badrRes.shift(); }
+            }
+          }
         } catch (er) {}
       });
       return tSend.apply(this, arguments);

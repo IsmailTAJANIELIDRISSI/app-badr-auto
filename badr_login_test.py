@@ -744,6 +744,46 @@ def _wait_badr_login_outcome(driver, timeout):
     return 'timeout'
 
 
+def _wait_after_session_link_click(driver, timeout):
+    """Après le clic « désactiver l'ancienne session » : attend que l'invite
+    (connexionForm:sessionConnexionId) disparaisse puis que la redirection aboutisse
+    (accueil, ou retour au formulaire de connexion).
+
+    Pendant la redirection l'invite reste un instant dans le DOM : relire tout de suite
+    _wait_badr_login_outcome renvoyait 'session' à tort (incident 15:29 : 3 clics en
+    boucle puis « Connexion NON aboutie »).
+    Retourne 'home', 'login', 'session' (invite toujours là après le délai) ou 'timeout'."""
+    deadline = time.time() + timeout
+    gone_since = None
+    while time.time() < deadline:
+        hp.sleep(0.75)
+        state, _url = _badr_page_state(driver)
+        if state == 'home':
+            return 'home'
+        try:
+            prompt = bool(driver.find_elements(By.ID, "connexionForm:sessionConnexionId"))
+        except Exception:
+            prompt = True
+        if not prompt:
+            if gone_since is None:
+                gone_since = time.time()
+            # relire l'état APRÈS la disparition de l'invite : le document vient de changer
+            state2, _url2 = _badr_page_state(driver)
+            if state2 in ('home', 'login'):
+                return state2
+            # page encore transitoire : laisser la redirection finir
+            if time.time() - gone_since >= 3:
+                return 'timeout'
+        else:
+            gone_since = None
+    try:
+        if driver.find_elements(By.ID, "connexionForm:sessionConnexionId"):
+            return 'session'
+    except Exception:
+        pass
+    return 'timeout'
+
+
 def navigate_and_login(driver):
     """Navigue vers le site et effectue la connexion"""
     try:
@@ -856,13 +896,47 @@ def navigate_and_login(driver):
 
         if outcome == 'session':
             print("⚠️  Session active détectée!")
-            print("🔄 Clic pour désactiver l'ancienne session...")
-            session_link = wait.until(
-                EC.element_to_be_clickable((By.ID, "connexionForm:sessionConnexionId"))
-            )
-            session_link.click()
-            print("✓ Ancienne session désactivée, attente de la redirection...")
-            outcome = _wait_badr_login_outcome(driver, 20)
+            for _sess_try in range(3):
+                print("🔄 Clic pour désactiver l'ancienne session...")
+                try:
+                    session_link = wait.until(
+                        EC.element_to_be_clickable((By.ID, "connexionForm:sessionConnexionId"))
+                    )
+                    session_link.click()
+                    print("✓ Ancienne session désactivée, attente de la redirection...")
+                except hp.BadrBlocked:
+                    raise
+                except Exception as e:
+                    # Page re-rendue par PrimeFaces entre la recherche du lien et le clic
+                    # (stale element reference) : on recherche le lien à nouveau au lieu
+                    # d'abandonner la connexion.
+                    if "stale element" not in str(e).lower():
+                        raise
+                    print(f"   ⚠️  Lien « session active » périmé (page re-rendue) — nouvel essai ({_sess_try + 1}/3)")
+                    hp.sleep(1)
+                    continue
+                outcome = _wait_after_session_link_click(driver, 20)
+                if outcome != 'session':
+                    break
+                hp.sleep(1)
+
+        if outcome == 'login':
+            # L'ancienne session est désactivée et la page est revenue au formulaire de
+            # connexion : on se reconnecte une fois (mot de passe + Connexion).
+            print("♻️  Retour au formulaire après désactivation de l'ancienne session — nouvelle tentative de connexion...")
+            try:
+                pwd2 = wait.until(EC.presence_of_element_located((By.ID, "connexionForm:pwdConnexionId")))
+                pwd2.clear()
+                hp.sleep(0.4)
+                pwd2.send_keys(BADR_PASSWORD)
+                hp.sleep(0.6)
+                wait.until(EC.element_to_be_clickable((By.ID, "connexionForm:login"))).click()
+                print("✓ Connexion cliquée - attente de la redirection...")
+                outcome = _wait_badr_login_outcome(driver, 20)
+            except hp.BadrBlocked:
+                raise
+            except Exception as e2:
+                print(f"   ⚠️  Nouvelle tentative de connexion: {e2}")
 
         if outcome == 'home':
             _st, _u = _badr_page_state(driver)
@@ -1937,6 +2011,616 @@ def click_ed_menu_action(driver, wait, label, fallback_id):
     print(f"      ✓ Bouton '{label}' cliqué")
 
 
+# ----------------------------------------------------------------------
+# Checkpoints ED: SAUVEGARDER tous les N lots pendant la saisie de l'onglet LTA
+# ----------------------------------------------------------------------
+# Si BADR / le PC tombe en cours de route, l'ED existe déjà dans BADR avec les lots
+# sauvegardés: on le termine À LA MAIN à partir du dernier checkpoint (référence ED +
+# lots restants notés dans <LTA>_ed_checkpoints.json, à côté du fichier shipper .txt).
+# 0 = désactivé (ancien comportement: une seule sauvegarde à la fin).
+try:
+    ED_CHECKPOINT_EVERY_LOTS = max(0, int(os.getenv('ED_CHECKPOINT_EVERY_LOTS', '6')))
+except ValueError:
+    ED_CHECKPOINT_EVERY_LOTS = 6
+
+
+def ed_checkpoint_due(lots_done, lots_total):
+    """Vrai après chaque bloc de N lots, sauf après le dernier (la sauvegarde finale suit)."""
+    return (ED_CHECKPOINT_EVERY_LOTS > 0 and lots_done < lots_total
+            and lots_done % ED_CHECKPOINT_EVERY_LOTS == 0)
+
+
+def ed_lots_for_checkpoint(dum_lots_data, ref_fn):
+    """Lots de l'ED dans l'ordre de saisie, au format du JSON de checkpoint.
+    ref_fn(index_1_based, dum_data) → référence du lot telle que saisie dans BADR."""
+    lots = []
+    for i, d in enumerate(dum_lots_data, start=1):
+        try:
+            ref = ref_fn(i, d)
+        except Exception:
+            ref = None
+        lots.append({'n': i, 'reference_lot': ref, 'dum': d.get('dum_name'),
+                     'contenants': d.get('p'), 'poids_brut': d.get('p_brut')})
+    return lots
+
+
+def ed_checkpoint_file(lta_folder_path):
+    lta_name = os.path.basename(os.path.normpath(lta_folder_path))
+    parent_dir = os.path.dirname(os.path.normpath(lta_folder_path)) or "."
+    return os.path.join(parent_dir, f"{lta_name.replace(' ', '_')}_ed_checkpoints.json")
+
+
+def read_ed_saved_reference(driver, attempts=3):
+    """Série + Clé de l'ED affichées (table.reference) après SAUVEGARDER, ou None."""
+    for attempt in range(attempts):
+        try:
+            rows = driver.find_element(By.CSS_SELECTOR, "table.reference").find_elements(By.TAG_NAME, "tr")
+            if len(rows) >= 2:
+                cells = rows[1].find_elements(By.TAG_NAME, "td")
+                if len(cells) >= 5:
+                    serie, cle = cells[3].text.strip(), cells[4].text.strip()
+                    if serie:
+                        serie_clean = str(int(serie)) if serie.isdigit() else serie
+                        return {'serie': serie, 'cle': cle, 'reference': f"{serie_clean}{cle}"}
+        except Exception:
+            pass
+        if attempt < attempts - 1:
+            hp.sleep(1)
+    return None
+
+
+def record_ed_checkpoint(lta_folder_path, ed_key, status, done_lots, remaining_lots,
+                         saved_ref=None, lta_reference=None, errors=None, search_ds=None):
+    """Écrit (écriture atomique) l'état de l'ED `ed_key` dans <LTA>_ed_checkpoints.json.
+    search_ds = (série, clé) de la DS MEAD: critères pour rouvrir l'ED via 'Modifier une Déclaration'.
+    Ne lève jamais: un checkpoint illisible ne doit pas arrêter la saisie."""
+    path = ed_checkpoint_file(lta_folder_path)
+    try:
+        data = {}
+        if os.path.exists(path):
+            try:
+                with open(path, encoding='utf-8') as f:
+                    data = json.load(f) or {}
+            except (OSError, ValueError):
+                data = {}
+        previous = data.get(ed_key) or {}
+        saved_ref = saved_ref or previous.get('ed_reference_sauvegardee')
+        entry = {
+            'status': status,
+            'updated_at': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            'lta_reference': lta_reference or previous.get('lta_reference'),
+            'recherche_serie': (search_ds[0] if search_ds else None) or previous.get('recherche_serie'),
+            'recherche_cle': (search_ds[1] if search_ds else None) or previous.get('recherche_cle'),
+            'ed_reference_sauvegardee': saved_ref,
+            'lots_sauvegardes': len(done_lots),
+            'lots_total': len(done_lots) + len(remaining_lots),
+            'dernier_lot_sauvegarde': done_lots[-1] if done_lots else None,
+            'lots_restants_a_saisir': remaining_lots,
+            'lots_sauvegardes_detail': done_lots,
+        }
+        if errors:
+            entry['messages_badr'] = errors
+        data[ed_key] = entry
+        tmp = path + ".tmp"
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, path)
+        print(f"      ✓ Checkpoint écrit: {os.path.basename(path)} [{ed_key}] — {status}")
+    except Exception as e:
+        print(f"      ⚠️  Checkpoint non écrit ({path}): {e}")
+
+
+def pending_ed_checkpoint(lta_folder_path, ed_key):
+    """Entrée du JSON si cet ED a été SAUVEGARDÉ dans BADR (checkpoint) mais jamais validé,
+    sinon None. Un tel ED est REPRIS (resume_ed_from_checkpoint), jamais recréé (doublon)."""
+    path = ed_checkpoint_file(lta_folder_path)
+    try:
+        with open(path, encoding='utf-8') as f:
+            entry = (json.load(f) or {}).get(ed_key)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not entry or str(entry.get('status', '')).startswith('validé'):
+        return None
+    return entry
+
+
+def ed_lot_checkpoint(driver, wait, lta_folder_path, ed_key, done_lots, remaining_lots, lta_reference,
+                      search_ds=None):
+    """Checkpoint en cours de saisie: SAUVEGARDER l'ED, noter la référence + les lots
+    restants dans le JSON, puis revenir sur l'onglet LTA pour continuer les lots.
+
+    Retourne True si on peut continuer à ajouter des lots, False sinon (l'appelant arrête
+    l'ED; il est sauvegardé dans BADR jusqu'au dernier checkpoint → à terminer à la main)."""
+    print(f"\n   💾 CHECKPOINT: sauvegarde de l'ED après {len(done_lots)} lot(s) "
+          f"({len(remaining_lots)} restant(s))...")
+    try:
+        wait_for_ui_blocker_disappear(driver, timeout=10)
+        click_ed_menu_action(driver, wait, 'SAUVEGARDER', 'secure_174')
+    except hp.BadrBlocked:
+        raise
+    except Exception as e:
+        # Pas de sauvegarde possible ici: on continue les lots, la sauvegarde finale reste prévue
+        print(f"      ⚠️  Checkpoint ignoré (clic SAUVEGARDER impossible: {e}) — on continue les lots")
+        return True
+    _saved_done, _saw_busy = _wait_save_ajax_complete(driver)
+    if not _saw_busy:
+        # Aucune activité AJAX après le clic: sauvegarde probablement NON partie (clic manqué)
+        # → ne pas marquer l'ED comme enregistré dans BADR ni écrire un checkpoint trompeur.
+        print("      ⚠️  Checkpoint: aucune activité AJAX après SAUVEGARDER (clic manqué ?) — checkpoint non écrit")
+        return True
+    ED_SAVE_CLICKED['value'] = True  # un ED est désormais enregistré dans BADR
+    if not _saved_done:
+        print("      ⚠️  Checkpoint: fin de sauvegarde non confirmée dans le délai — on continue les lots")
+    hp.sleep(1)
+
+    errors = read_ed_error_texts(driver)
+    saved_ref = read_ed_saved_reference(driver)
+    if saved_ref:
+        print(f"      ✓ ED sauvegardé — référence: {saved_ref['reference']} "
+              f"(Série={saved_ref['serie']}, Clé={saved_ref['cle']})")
+    else:
+        print("      ⚠️  Référence de l'ED non lue après la sauvegarde")
+    if errors:
+        print(f"      ⚠️  Message(s) BADR après la sauvegarde: {' | '.join(errors)[:300]}")
+    record_ed_checkpoint(lta_folder_path, ed_key,
+                         f"sauvegardé en cours de saisie ({len(done_lots)} lots) — non validé",
+                         done_lots, remaining_lots, saved_ref, lta_reference, errors, search_ds)
+
+    # Retour sur l'onglet LTA pour continuer à ajouter les lots
+    try:
+        if not _ensure_in_ed_iframe(driver) or not open_ed_tab(driver, wait, 'mainTab:tab4', 'LTA'):
+            raise Exception("onglet LTA introuvable après la sauvegarde")
+        wait.until(EC.element_to_be_clickable((By.XPATH, "//button[contains(@name, 'btn_new_lot')]")))
+        print("      ✓ Retour sur l'onglet LTA — suite des lots")
+        return True
+    except hp.BadrBlocked:
+        raise
+    except Exception as e:
+        print(f"      ❌ Impossible de reprendre la saisie après le checkpoint: {e}")
+        print(f"      👉 ED sauvegardé avec {len(done_lots)} lot(s): terminez-le à la main "
+              f"(voir {os.path.basename(ed_checkpoint_file(lta_folder_path))})")
+        return False
+
+
+def _norm_lot_ref(ref):
+    return re.sub(r"\s+", "", str(ref or "")).upper()
+
+
+def write_shipper_ds_line4(lta_folder_path, ds_reference):
+    """Ligne 4 du fichier shipper = DS validée (checkpoint 'LTA déjà traité' de la Phase 1)."""
+    lta_name = os.path.basename(os.path.normpath(lta_folder_path))
+    parent_dir = os.path.dirname(os.path.normpath(lta_folder_path)) or "."
+    safe = lta_name.replace(" ", "_")
+    exact = os.path.join(parent_dir, f"{safe}_shipper_name.txt")
+    files = [exact] if os.path.exists(exact) else glob.glob(os.path.join(parent_dir, f"{safe}_*.txt"))
+    if not files:
+        print(f"      ⚠️  Fichier shipper introuvable ({safe}_shipper_name.txt) — ligne 4 non écrite")
+        return
+    try:
+        with open(files[0], 'r', encoding='utf-8') as f:
+            lines = [line.rstrip('\n') for line in f.readlines()]
+        while len(lines) < 4:
+            lines.append("")
+        lines[3] = ds_reference
+        with open(files[0], 'w', encoding='utf-8') as f:
+            f.write('\n'.join(lines))
+        print(f"      ✓ Référence DS écrite dans {os.path.basename(files[0])} (ligne 4): {ds_reference}")
+    except Exception as e:
+        print(f"      ⚠️  Écriture ligne 4 du fichier shipper impossible: {e}")
+
+
+_DECL_ENREG_STATE_JS = """
+var i = document.getElementById('rootForm:enregistreeID_input');
+var b = document.querySelector("div[id='rootForm:enregistreeID'] div.ui-chkbox-box");
+if (!i || !b) return null;
+return {input: !!i.checked, box: (b.className || '').indexOf('ui-state-active') >= 0};
+"""
+
+_DECL_ENREG_FORCE_JS = """
+var want = arguments[0];
+var i = document.getElementById('rootForm:enregistreeID_input');
+var b = document.querySelector("div[id='rootForm:enregistreeID'] div.ui-chkbox-box");
+if (!i || !b) return false;
+i.checked = want;
+var icon = b.querySelector('span.ui-chkbox-icon');
+if (want) { b.classList.add('ui-state-active'); if (icon) icon.classList.add('ui-icon', 'ui-icon-check'); }
+else { b.classList.remove('ui-state-active'); if (icon) icon.classList.remove('ui-icon', 'ui-icon-check'); }
+i.dispatchEvent(new Event('change', {bubbles: true}));
+return true;
+"""
+
+
+def set_declaration_enregistree(driver, checked=False, attempts=3):
+    """Formulaire 'Modifier une Déclaration' (rootForm): met la case « Déclaration enregistrée »
+    dans l'état voulu et le VÉRIFIE (case cachée + case affichée). Pour modifier un état de
+    dépotage la case doit être DÉCOCHÉE (checked=False). True si l'état final est le bon."""
+    label = "cochée" if checked else "décochée"
+    for attempt in range(attempts):
+        state = None
+        try:
+            state = driver.execute_script(_DECL_ENREG_STATE_JS)
+        except Exception:
+            pass
+        if state is None:
+            hp.sleep(1)
+            continue
+        if state['input'] == checked and state['box'] == checked:
+            print(f"         ✓ Case 'Déclaration enregistrée' {label} (vérifiée)")
+            return True
+        try:
+            if state['input'] != state['box']:
+                # Case cachée et case affichée en désaccord: un clic les inverserait toutes
+                # les deux → on force l'état directement.
+                driver.execute_script(_DECL_ENREG_FORCE_JS, checked)
+            else:
+                _safe_click(driver, driver.find_element(
+                    By.CSS_SELECTOR, "div[id='rootForm:enregistreeID'] div.ui-chkbox-box"))
+            hp.sleep(0.5)
+        except hp.BadrBlocked:
+            raise
+        except Exception as e:
+            print(f"         ⚠️  Tentative {attempt + 1}/{attempts} case 'Déclaration enregistrée': {e}")
+    try:
+        state = driver.execute_script(_DECL_ENREG_STATE_JS)
+    except Exception:
+        state = None
+    if state and state['input'] == checked and state['box'] == checked:
+        print(f"         ✓ Case 'Déclaration enregistrée' {label} (vérifiée)")
+        return True
+    print(f"         ❌ Case 'Déclaration enregistrée' toujours pas {label} (état: {state})")
+    return False
+
+
+def open_existing_ed_for_modification(driver, wait, serie, cle, ed_ref=None):
+    """Depuis l'accueil: MISE EN DOUANE → Modifier une Déclaration (_283) → Etat de Dépotage
+    (_336) → Voyage Aérien (_343), puis recherche Bureau 301 / Régime 000 / Année / Série / Clé
+    → Valider. True si l'ED est ouvert (onglets de l'ED affichés), on est alors dans l'iframe.
+
+    REPRISE (checkpoint) : la référence de l'ED sauvegardé (ed_reference_sauvegardee du JSON,
+    lue dans table.reference après SAUVEGARDER — ex. Série 0006875 / Clé N, réf. 6875N) est
+    la clé de recherche PRIORITAIRE. La série/clé DS du fichier shipper (ex. 8799 / G) est la
+    déclaration de référence, pas l'ED : essayée case décochée le 20/12 → E2800190.
+    La case « Déclaration enregistrée » est TOUJOURS DÉCOCHÉE (et vérifiée) pour modifier un
+    état de dépotage. Variantes essayées dans l'ordre (la 1re qui ouvre l'ED gagne) :
+      réf. ED checkpoint (série telle quelle, puis sans zéros initiaux)
+      → série/clé DS (dernier recours)."""
+    _edr = (ed_ref or {}).get('reference') if isinstance(ed_ref, dict) else None
+    print(f"\n📂 Ouverture de l'ED sauvegardé: Modifier une Déclaration → Etat de Dépotage → Voyage Aérien "
+          f"— réf. ED checkpoint: {_edr or '?'} ; DS shipper: {serie} {cle}")
+    try:
+        driver.switch_to.default_content()
+    except Exception:
+        pass
+    try:
+        link = wait.until(EC.element_to_be_clickable(
+            (By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]//a[contains(text(), 'MISE EN DOUANE')]")))
+        driver.execute_script("arguments[0].scrollIntoView(true);", link)
+        hp.sleep(0.5)
+        link.click()
+        print("   ✓ Menu 'MISE EN DOUANE' ouvert")
+        hp.sleep(2)
+    except hp.BadrBlocked:
+        raise
+    except Exception as e:
+        print(f"   ⚠️  Menu 'MISE EN DOUANE' déjà ouvert ou erreur: {e}")
+
+    for menu_id, label, pause in (("_283", "Modifier une Déclaration", 1),
+                                  ("_336", "Etat de Dépotage", 1),
+                                  ("_343", "Voyage Aérien", 3)):
+        try:
+            wait.until(EC.element_to_be_clickable((By.ID, menu_id))).click()
+            print(f"   ✓ '{label}' cliqué")
+            hp.sleep(pause)
+        except hp.BadrBlocked:
+            raise
+        except Exception as e:
+            print(f"   ❌ Menu '{label}' ({menu_id}): {e}")
+            return False
+
+    try:
+        driver.switch_to.frame(wait.until(EC.presence_of_element_located((By.ID, "iframeMenu"))))
+        hp.sleep(2)
+    except Exception as e:
+        print(f"   ❌ Iframe du formulaire introuvable: {e}")
+        return False
+
+    current_year = str(time.strftime("%Y"))
+    # Variantes (série, clé) — la 1re qui ouvre l'ED gagne, case TOUJOURS décochée.
+    # Priorité à la référence ED du checkpoint JSON (ed_reference_sauvegardee) : c'est
+    # l'identifiant de l'ED sauvegardé ; la série/clé DS du shipper ne le retrouve pas.
+    variants = []
+    try:
+        _ed_s = str((ed_ref or {}).get('serie') or '').strip()
+        _ed_c = str((ed_ref or {}).get('cle') or '').strip()
+    except Exception:
+        _ed_s, _ed_c = '', ''
+    if _ed_s and _ed_c:
+        variants.append((_ed_s, _ed_c))
+        _ed_s_clean = _ed_s.lstrip('0') or _ed_s
+        if _ed_s_clean != _ed_s:
+            variants.append((_ed_s_clean, _ed_c))
+    if (str(serie), str(cle)) not in variants:
+        variants.append((str(serie), str(cle)))
+
+    for _v_serie, _v_cle in variants:
+        _v_label = "décochée"
+        print(f"      🔎 Recherche ED (case « Déclaration enregistrée » décochée, "
+              f"Série {_v_serie} / Clé {_v_cle})...")
+        try:
+            wait.until(EC.presence_of_element_located((By.ID, "rootForm:enregistreeID_input")))
+        except Exception as e:
+            print(f"         ❌ Formulaire de recherche introuvable: {e}")
+            return False
+        if not set_declaration_enregistree(driver, checked=False):
+            # Jamais de recherche avec la case cochée pour modifier un état de dépotage
+            print("         ❌ Recherche annulée: la case 'Déclaration enregistrée' doit être décochée")
+            return False
+
+        for field_id, value, label in (("rootForm:_bureauId", "301", "Bureau"),
+                                       ("rootForm:_regimeId", "000", "Régime"),
+                                       ("rootForm:_anneeId", current_year, "Année"),
+                                       ("rootForm:_serieId", _v_serie, "Série"),
+                                       ("rootForm:_cleId", _v_cle, "Clé")):
+            try:
+                field = wait.until(EC.presence_of_element_located((By.ID, field_id)))
+                field.clear()
+                field.send_keys(value)
+                print(f"         ✓ {label}: {value}")
+                hp.sleep(0.3)
+            except hp.BadrBlocked:
+                raise
+            except Exception as e:
+                print(f"         ❌ Saisie {label}: {e}")
+                return False
+
+        try:
+            wait.until(EC.element_to_be_clickable((By.ID, "rootForm:btnConfir"))).click()
+            print("         ✓ Bouton 'Valider' cliqué")
+            hp.sleep(3)
+            _settle(driver)
+            try:
+                WebDriverWait(driver, 8).until(
+                    EC.presence_of_element_located((By.CSS_SELECTOR, "a[href='#mainTab:tab4']")))
+                print(f"   ✓ ED sauvegardé ouvert en modification (case {_v_label}, "
+                      f"Série {_v_serie} / Clé {_v_cle})")
+                return True
+            except Exception:
+                errors = read_ed_error_texts(driver)
+                print(f"         ↳ pas trouvé ({errors[0] if errors else 'formulaire ED non affiché'})")
+        except hp.BadrBlocked:
+            raise
+        except Exception as e:
+            print(f"         ⚠️  Bouton 'Valider': {e}")
+
+    print(f"   ❌ ED introuvable / non ouvert (variantes essayées: {len(variants)})")
+    return False
+
+
+ICE_NUMBER = "000230731000088"
+
+
+def add_ed_lot(driver, wait, lot_reference, p, p_brut, marque):
+    """Onglet LTA de l'ED ouvert: crée UN lot (même saisie que create_etat_depotage):
+    Nouveau → référence / ligne dépotée 1 / ICE → Valider l'en-tête → Nouveau ligne →
+    COLIS(216), contenants, poids brut, marque, nature, NGP 9999 → Valider la ligne.
+    Lève une exception si une étape échoue (l'appelant récupère puis réessaie)."""
+    from selenium.webdriver.common.keys import Keys
+    p_int = int(round(float(p or 0)))
+    p_brut_f = float(p_brut or 0)
+    if p_int <= 0 or p_brut_f <= 0:
+        raise Exception(f"Field validation error: P={p} P,BRUT={p_brut}")
+
+    wait_for_ui_blocker_disappear(driver, timeout=10)
+    _safe_click(driver, wait.until(EC.element_to_be_clickable((By.XPATH, "//button[contains(@name, 'btn_new_lot')]"))))
+    hp.sleep(2)
+    _settle(driver)
+    if not _type_lot_field(driver, "input[name*='referenceLot_IT_id']", lot_reference, "Référence lot"):
+        raise Exception("Field entry error: référence lot")
+    if not _type_lot_field(driver, "input[name*='ligneDepotee_IT_id']", "1", "Ligne dépotée"):
+        raise Exception("Field entry error: ligne dépotée")
+
+    radio_id = "mainTab:detailLot:entete_section_form:radioChoixDestinataire:1"
+    try:
+        _safe_click(driver, driver.find_element(By.XPATH,
+            f"//input[@id='{radio_id}']/parent::div/following-sibling::div[contains(@class, 'ui-radiobutton-box')]"))
+    except Exception:
+        driver.execute_script(
+            "var r = document.getElementById(arguments[0]);"
+            "if (r) { r.checked = true; r.dispatchEvent(new Event('change', {bubbles: true})); }", radio_id)
+    print("         ✓ Option ICE sélectionnée")
+    hp.sleep(2)
+    _settle(driver)
+    ice_css = "input[id='mainTab:detailLot:entete_section_form:id_ice']"
+    if not _type_lot_field(driver, ice_css, ICE_NUMBER, "ICE"):
+        raise Exception("Field entry error: ICE")
+    driver.find_element(By.CSS_SELECTOR, ice_css).send_keys(Keys.TAB)
+    hp.sleep(3)
+    _settle(driver)
+
+    _safe_click(driver, wait.until(EC.element_to_be_clickable(
+        (By.ID, "mainTab:detailLot:entete_section_form:btn_confirmer_lot"))))
+    print("         ✓ En-tête lot validé")
+    hp.sleep(4)
+    _settle(driver)
+
+    _safe_click(driver, wait.until(EC.element_to_be_clickable((By.XPATH, "//button[contains(@name, 'btn_new_ligne')]"))))
+    hp.sleep(2)
+    _settle(driver)
+    type_input = wait.until(EC.presence_of_element_located((By.XPATH, "//input[contains(@name, 'typeContenantId_INPUT_input')]")))
+    type_input.clear()
+    type_input.send_keys("colis")
+    hp.sleep(2)
+    _safe_click(driver, wait.until(EC.element_to_be_clickable((By.XPATH, "//li[contains(@data-item-label, 'COLIS(216)')]"))))
+    print("         ✓ Type contenant: COLIS(216)")
+    hp.sleep(1)
+    ok = _type_lot_field(driver, "input[id$=':nbrContenants']", str(p_int), "Nombre contenants",
+                         expected_number=p_int)
+    ok = _type_lot_field(driver, "input[id$=':poidBru_input']", str(p_brut_f), "Poids brut",
+                         expected_number=p_brut_f, hidden_css="input[id$=':poidBru_hinput']") and ok
+    ok = _type_lot_field(driver, "textarea[id$=':marqueLib']", marque, "Marque") and ok
+    ok = _type_lot_field(driver, "textarea[id$=':marchand']", "courrier e-commerce", "Nature marchandise") and ok
+    ok = _ensure_lot_line_ngp(driver, "9999") and ok
+    if not ok:
+        raise Exception("Field entry error: ligne marchandise")
+
+    _settle(driver, 5)
+    _safe_click(driver, wait.until(EC.presence_of_element_located((By.XPATH, "//button[contains(@name, 'btn_confirmer_ligne')]"))))
+    hp.sleep(2)
+    _settle(driver)
+    if not ensure_lot_line_saved(driver, p_int, p_brut_f, marque):
+        raise Exception("Ligne lot non enregistrée correctement")
+
+
+def resume_ed_from_checkpoint(driver, lta_folder_path, ed_key, entry, on_validated=None):
+    """REPRISE d'un ED sauvegardé (checkpoint) mais pas validé, au lieu d'en créer un 2e:
+    1. le rouvre par Modifier une Déclaration → Etat de Dépotage → Voyage Aérien (DS MEAD);
+    2. onglet LTA: lit les lots déjà dans BADR et vérifie que c'est bien CET ED
+       (il doit contenir des lots du checkpoint);
+    3. ajoute seulement les lots manquants (checkpoints tous les N lots, comme à la création);
+    4. SAUVEGARDER + VALIDER, puis on_validated(référence DS) et statut 'validé' dans le JSON.
+    Retourne True si l'ED est validé."""
+    wait = WebDriverWait(driver, 15)
+    serie, cle = entry.get('recherche_serie'), entry.get('recherche_cle')
+    marque = entry.get('lta_reference')
+    all_lots = list(entry.get('lots_sauvegardes_detail') or []) + list(entry.get('lots_restants_a_saisir') or [])
+
+    print(f"\n{'='*70}")
+    print(f"♻️  REPRISE DE L'ED SAUVEGARDÉ — {ed_key} (checkpoint du {entry.get('updated_at')})")
+    print(f"{'='*70}")
+    print(f"   {entry.get('lots_sauvegardes')}/{entry.get('lots_total')} lots sauvegardés au dernier checkpoint")
+    if not (serie and cle and marque and all_lots):
+        print("   ❌ Checkpoint incomplet (DS série/clé, référence LTA ou lots manquants) — reprise automatique impossible")
+        print(f"   👉 Terminez l'ED à la main (voir {os.path.basename(ed_checkpoint_file(lta_folder_path))})")
+        return False
+
+    try:
+        if not open_existing_ed_for_modification(driver, wait, serie, cle,
+                                                 ed_ref=entry.get('ed_reference_sauvegardee')):
+            return_to_home_after_error(driver)
+            return False
+        if not open_ed_tab(driver, wait, 'mainTab:tab4', 'LTA'):
+            return_to_home_after_error(driver)
+            return False
+
+        existing = {_norm_lot_ref(l['reference']) for l in read_ed_lots_table(driver)['lots']}
+        saved_refs = [l.get('reference_lot') for l in entry.get('lots_sauvegardes_detail') or []]
+        if saved_refs and not any(_norm_lot_ref(r) in existing for r in saved_refs):
+            print(f"   ❌ L'ED ouvert ne contient AUCUN lot du checkpoint ({len(existing)} lot(s) dedans): "
+                  f"mauvais ED, ou la sauvegarde n'a pas abouti — rien n'est modifié")
+            print(f"   👉 Vérifiez à la main dans BADR (DS {serie} {cle})")
+            return_to_home_after_error(driver)
+            return False
+
+        to_add = [l for l in all_lots if _norm_lot_ref(l.get('reference_lot')) not in existing]
+        done = [l for l in all_lots if l not in to_add]
+        print(f"   ✓ {len(done)} lot(s) déjà dans BADR — {len(to_add)} lot(s) à ajouter")
+
+        for k, lot in enumerate(to_add, start=1):
+            print(f"\n   🔹 Lot {lot.get('n')}/{len(all_lots)} ({lot.get('dum')}) — {lot.get('reference_lot')}")
+            added = False
+            for attempt in range(3):
+                if attempt:
+                    hp.backoff_pause(attempt, f"lot {lot.get('n')}")
+                try:
+                    add_ed_lot(driver, wait, lot['reference_lot'], lot.get('contenants'), lot.get('poids_brut'), marque)
+                    added = True
+                    break
+                except hp.BadrBlocked:
+                    raise
+                except Exception as e:
+                    print(f"      ⚠️  Tentative {attempt + 1}/3 lot {lot.get('n')}: {e}")
+                    recover_ed_lot_form(driver, wait, lot['reference_lot'])
+            if not added:
+                print(f"   ❌ Lot {lot.get('n')} non ajouté après 3 tentatives — reprise interrompue")
+                return_to_home_after_error(driver)
+                return False
+            print(f"   ✅ Lot {lot.get('n')} ajouté")
+            done.append(lot)
+            if ed_checkpoint_due(k, len(to_add)):
+                if not ed_lot_checkpoint(driver, wait, lta_folder_path, ed_key, done, to_add[k:], marque,
+                                         search_ds=(serie, cle)):
+                    return_to_home_after_error(driver)
+                    return False
+
+        print("\n   💾 Sauvegarde de l'ED repris...")
+        _settle(driver)
+        click_ed_menu_action(driver, wait, 'SAUVEGARDER', 'secure_174')
+        ED_SAVE_CLICKED['value'] = True
+        _wait_save_ajax_complete(driver)
+        hp.sleep(1)
+        record_ed_checkpoint(lta_folder_path, ed_key, "tous les lots sauvegardés — validation en cours",
+                             all_lots, [], read_ed_saved_reference(driver, attempts=2), marque,
+                             search_ds=(serie, cle))
+
+        print("\n   ✅ Validation de l'ED repris...")
+        _settle(driver)
+        click_ed_menu_action(driver, wait, 'VALIDER', 'secure_176')
+        hp.sleep(4)
+        _settle(driver)
+        hp.sleep(2)
+        errors = read_ed_error_texts(driver)
+        if errors and parse_lot_line_errors(errors):
+            expected = [{'reference': l.get('reference_lot'), 'p': l.get('contenants'), 'p_brut': l.get('poids_brut')}
+                        for l in all_lots]
+            validated, errors = repair_lot_errors_and_revalidate(driver, wait, errors, expected, marque)
+            if validated:
+                errors = []
+        if errors:
+            print(f"   ❌ Validation refusée par BADR: {errors[0]}")
+            record_ed_checkpoint(lta_folder_path, ed_key, "validation refusée — correction manuelle",
+                                 all_lots, [], None, marque, errors, search_ds=(serie, cle))
+            driver.switch_to.default_content()
+            return_to_home_after_error(driver)
+            return False
+
+        ds = read_ed_saved_reference(driver)
+        ds_reference = ds['reference'] if ds else None
+        print(f"   ✓ ED validé — référence DS: {ds_reference or 'non lue'}")
+        if ds_reference and on_validated:
+            on_validated(ds_reference)
+        record_ed_checkpoint(lta_folder_path, ed_key, f"validé — DS {ds_reference or '?'} (après reprise)",
+                             all_lots, [], ds, marque, search_ds=(serie, cle))
+        driver.switch_to.default_content()
+        return True
+    except hp.BadrBlocked:
+        raise
+    except Exception as e:
+        print(f"   ❌ Erreur pendant la reprise de l'ED: {e}")
+        traceback.print_exc()
+        try:
+            driver.switch_to.default_content()
+        except Exception:
+            pass
+        return_to_home_after_error(driver)
+        return False
+
+
+def resume_with_challenge_retries(driver, lta_folder_path, ed_key, on_validated=None, max_challenges=10):
+    """Reprend l'ED sauvegardé (resume_ed_from_checkpoint) en encaissant les défis JS F5 ASM:
+    défi détecté → rechargement complet (script TSPD) → nouvelle reprise AU MÊME checkpoint,
+    jamais de 2e ED. Retourne True si l'ED est validé."""
+    for attempt in range(1, max_challenges + 1):
+        reset_f5_challenge()
+        entry = pending_ed_checkpoint(lta_folder_path, ed_key)
+        if not entry:
+            print(f"   ❌ Aucun ED sauvegardé à reprendre ({ed_key}) — checkpoint absent ou déjà validé")
+            return False
+        ok = resume_ed_from_checkpoint(driver, lta_folder_path, ed_key, entry, on_validated=on_validated)
+        if ok:
+            return True
+        if not f5_challenge_seen():
+            return False
+        if attempt >= max_challenges:
+            print(f"   ❌ Défi F5 ASM encore présent après {max_challenges} reprises — arrêt")
+            return False
+        print(f"\n   🧩 Défi F5 ASM pendant la reprise (tentative {attempt}/{max_challenges}, "
+              f"support ID {f5_challenge_support_id() or '?'}) — rechargement complet puis reprise au checkpoint...")
+        if not solve_f5_challenge_by_reload(driver):
+            print("   ❌ Défi F5 ASM non résolu par le rechargement — arrêt de la reprise")
+            return False
+    return False
+
+
 def retry_validation_with_system_contenants(driver, wait, error_text, quantites_ctx):
     """
     Blocage + partiel — filet de sécurité après VALIDER: si BADR répond E2800435
@@ -2096,24 +2780,15 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
         # ==================================================================
         print("\n   🔍 Configuration du formulaire de recherche...")
         
-        # MED.1.1: Décocher "Déclaration enregistrée" (coché par défaut)
+        # MED.1.1: Décocher "Déclaration enregistrée" (coché par défaut) — état VÉRIFIÉ
         try:
-            checkbox_input = wait.until(
-                EC.presence_of_element_located((By.ID, "rootForm:enregistreeID_input"))
-            )
-            
-            # Vérifier si coché
-            if checkbox_input.is_selected():
-                # Cliquer sur la div.ui-chkbox-box pour décocher
-                checkbox_box = driver.find_element(By.CSS_SELECTOR, "div#rootForm\\:enregistreeID div.ui-chkbox-box")
-                checkbox_box.click()
-                print("      ✓ Case 'Déclaration enregistrée' décochée")
-                hp.sleep(0.5)
-            else:
-                print("      ✓ Case 'Déclaration enregistrée' déjà décochée")
+            wait.until(EC.presence_of_element_located((By.ID, "rootForm:enregistreeID_input")))
         except Exception as e:
-            print(f"      ⚠️  Erreur décocher case: {e}")
-            # Continuer quand même
+            print(f"      ⚠️  Case 'Déclaration enregistrée' introuvable: {e}")
+        if not set_declaration_enregistree(driver, checked=False):
+            print("      ❌ Impossible de décocher 'Déclaration enregistrée' — modification de l'ED annulée")
+            return_to_home_after_error(driver)
+            return False
         
         # MED.1.2: Remplir les critères de recherche
         
@@ -2649,7 +3324,15 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
         # ÉTAPE MED.6: Créer les nouveaux lots (comme create_etat_depotage)
         # ==================================================================
         print("\n   📦 Création des nouveaux lots...")
-        
+
+        # Checkpoints: SAUVEGARDER tous les ED_CHECKPOINT_EVERY_LOTS lots (voir ed_lot_checkpoint)
+        ckpt_key = "ED blocage" + (f" partiel {partial_number}" if partial_number else "")
+        ckpt_lta_ref = lot_ref_base if lot_ref_base is not None else lta_reference_existing
+        ckpt_lots = ed_lots_for_checkpoint(
+            dum_lots_data,
+            lambda i, d: (f"{lot_ref_base}/{d['split_id'] if d.get('is_split') and d.get('split_id') else d['dum_number']}"
+                          if lot_ref_base is not None else f"{lta_reference_existing}/{i}"))
+
         MAX_LOT_RETRIES = 3
         for dum_index, dum_data in enumerate(dum_lots_data, start=1):
             lot_creation_successful = False
@@ -3205,7 +3888,15 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                         print(f"      Dernière erreur: {error_message}")
                         return_to_home_after_error(driver)
                         return False
-        
+
+            # Checkpoint tous les N lots: SAUVEGARDER, noter la référence, revenir à l'onglet LTA
+            if ed_checkpoint_due(dum_index, len(dum_lots_data)):
+                if not ed_lot_checkpoint(driver, wait, lta_folder_path, ckpt_key,
+                                         ckpt_lots[:dum_index], ckpt_lots[dum_index:], ckpt_lta_ref,
+                                         search_ds=(shipper_data['serie'], shipper_data['cle'])):
+                    return_to_home_after_error(driver)
+                    return False
+
         print(f"\n   ✅ Tous les lots ({len(dum_lots_data)}) créés!")
         
         # ==================================================================
@@ -3279,7 +3970,12 @@ def modify_etat_depotage_for_blocage(driver, lta_folder_path, shipper_data, part
                     print(f"      ⚠️  Impossible d'extraire la référence sauvegardée après 3 tentatives: {e}")
                     print(f"         (Continuera avec extraction après validation)")
                     # Continuer quand même - on essaiera après validation
-        
+        record_ed_checkpoint(
+            lta_folder_path, ckpt_key, "tous les lots sauvegardés — validation en cours",
+            ckpt_lots, [],
+            {'serie': None, 'cle': None, 'reference': sauvegarde_reference} if sauvegarde_reference else None,
+            ckpt_lta_ref, search_ds=(shipper_data['serie'], shipper_data['cle']))
+
         # ==================================================================
         # ÉTAPE MED.8: Valider l'ED modifié
         # ==================================================================
@@ -3928,6 +4624,65 @@ def wait_for_ui_blocker_disappear(driver, timeout=10):
                     extra += " (document racine)"
                 print(f"         ↳ XHR en attente depuis {p['age']:.0f} s : "
                       f"{p['m']} {p['u'][:120]}{extra}")
+            # Diagnostic « voile coincé » : jQuery.active (compteur AJAX jQuery), dernières
+            # erreurs JS et dernières réponses XHR (window.__badrErr / __badrRes, posés par
+            # human_pacing._NET_HOOK_JS). Une exception dans un handler de réponse laisse
+            # jQuery.active > 0 et le voile BlockUI en place sans XHR en vol.
+            try:
+                diag = _stuck_diag(driver)
+            except Exception:
+                diag = {}
+            parts = []
+            for _key, _label in (("frame", "cadre"), ("top", "top")):
+                _p = diag.get(_key) if isinstance(diag, dict) else None
+                if isinstance(_p, dict) and _p:
+                    parts.append((_label, _p))
+            if parts:
+                print("         ↳ jQuery.active (compteur AJAX jQuery coincé ?) : "
+                      + " ".join(f"{lbl}={p.get('jq', -1)}" for lbl, p in parts))
+                for lbl, p in parts:
+                    for err in (p.get("err") or [])[-2:]:
+                        if not isinstance(err, dict):
+                            continue
+                        loc = ""
+                        if err.get("s"):
+                            loc = f" @{str(err.get('s'))[:140]}:{err.get('l', 0)}:{err.get('c', 0)}"
+                        age = ""
+                        try:
+                            if err.get("age") is not None:
+                                age = f", il y a {float(err.get('age')):.1f} s"
+                        except (TypeError, ValueError):
+                            pass
+                        print(f"         ↳ erreur JS ({lbl}{age}): {str(err.get('m') or '')[:300]}{loc}")
+                    for r in (p.get("res") or [])[-2:]:
+                        if not isinstance(r, dict):
+                            continue
+                        bi = f" [{str(r.get('bi'))[:100]}]" if r.get("bi") else ""
+                        age = ""
+                        try:
+                            if r.get("age") is not None:
+                                age = f", il y a {float(r.get('age')):.1f} s"
+                        except (TypeError, ValueError):
+                            pass
+                        print(f"         ↳ dernière réponse ({lbl}{age}): {r.get('m', '?')} "
+                              f"{str(r.get('u') or '')[:110]} → {r.get('s')} "
+                              f"({r.get('n', 0)} o, {r.get('d', 0)} ms){bi}")
+                        head = str(r.get("head") or "")
+                        if head:
+                            print(f"            « {head[:300]} »")
+                        tail = str(r.get("tail") or "")
+                        if tail and tail not in head:
+                            print(f"            … {tail[:200]} »")
+            try:
+                _chal_sid = _challenge_from_diag(diag)
+            except Exception:
+                _chal_sid = None
+            if _chal_sid is not None:
+                _F5_CHAL['seen'] = True
+                _F5_CHAL['sid'] = _chal_sid
+                print(f"         ↳ 🧩 DÉFI JavaScript F5 ASM en réponse AJAX — page « Please enable JavaScript… » "
+                      f"(support ID {_chal_sid or '?'})")
+                print("            → résolu uniquement par un rechargement complet de la page (script TSPD)")
             return False
         hp.sleep(0.3)
 
@@ -4105,6 +4860,163 @@ def _pending_ajax(driver):
             res.append({"age": age, "m": str(e.get("m") or "GET"), "u": str(e.get("u") or ""),
                         "bi": str(e.get("bi") or ""), "top": bool(e.get("top"))})
     return res
+
+
+# Diagnostic « voile BlockUI coincé » : au timeout, lit pour le cadre ET le document racine
+# jQuery.active, les dernières erreurs JS (__badrErr) et les dernières réponses XHR
+# (__badrRes : méthode, URL, statut, taille, tête/queue de la réponse).
+_STUCK_DIAG_JS = """
+try {
+  var now = Date.now(), out = {frame: {}, top: {}};
+  function __badrDiag(w, key) {
+    var o = {jq: -1, err: [], res: []};
+    try { o.jq = (w && w.jQuery && typeof w.jQuery.active === 'number') ? w.jQuery.active : -1; } catch (e) {}
+    try {
+      var er = (w && w.__badrErr) || [];
+      for (var i = Math.max(0, er.length - 4); i < er.length; i++) {
+        var x = er[i] || {};
+        o.err.push({age: Math.round((now - (x.t || now))) / 1000, m: String(x.m || '').slice(0, 400),
+                    s: String(x.s || '').slice(0, 140), l: x.l || 0, c: x.c || 0});
+      }
+    } catch (e) {}
+    try {
+      var rs = (w && w.__badrRes) || [];
+      for (var j = Math.max(0, rs.length - 2); j < rs.length; j++) {
+        var r = rs[j] || {};
+        o.res.push({age: Math.round((now - (r.t || now))) / 1000, d: r.d || 0, m: String(r.m || 'GET'),
+                    u: String(r.u || '').slice(0, 180), s: r.s, n: r.n || 0,
+                    bi: String(r.bi || '').slice(0, 120), head: String(r.head || '').slice(0, 420),
+                    tail: String(r.tail || '').slice(0, 400)});
+      }
+    } catch (e) {}
+    out[key] = o;
+  }
+  __badrDiag(window, 'frame');
+  try { var T = window.top; if (T && T !== window) __badrDiag(T, 'top'); } catch (e2) {}
+  return JSON.stringify(out);
+} catch (e) { return '{}'; }
+"""
+
+
+def _stuck_diag(driver):
+    """État « voile coincé » : {frame: {jq, err[], res[]}, top: {...}} — jQuery.active,
+    dernières erreurs JS et dernières réponses XHR. {} si illisible."""
+    try:
+        raw = driver.execute_script(_STUCK_DIAG_JS)
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        return {}
+    try:
+        data = json.loads(raw) if isinstance(raw, str) and raw else {}
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+# ----------------------------------------------------------------------
+# Défi JavaScript F5 ASM ("Please enable JavaScript to view the page
+# content. … Your support ID is: NNN") servi en réponse à un POST AJAX
+# quand le cookie TSPD_101 n'est plus accepté pour la requête AJAX :
+# PrimeFaces ne traite pas la réponse → voile BlockUI coincé. Le défi ne
+# se résout QUE si le script /TSPD/…?type=10 s'exécute dans un vrai
+# document → recharger la page (refresh), puis reprendre au checkpoint.
+# ----------------------------------------------------------------------
+_F5_CHAL = {'seen': False, 'sid': None}
+
+
+def reset_f5_challenge():
+    """Remet à zéro le drapeau « défi F5 vu » (avant chaque tentative)."""
+    _F5_CHAL['seen'] = False
+    _F5_CHAL['sid'] = None
+
+
+def f5_challenge_seen():
+    """True si la page-défi F5 ASM a été vue depuis le dernier reset."""
+    return bool(_F5_CHAL.get('seen'))
+
+
+def f5_challenge_support_id():
+    """Support ID F5 du défi vu (str), ou None."""
+    return _F5_CHAL.get('sid')
+
+
+def _challenge_from_text(text):
+    """Support ID (str, éventuellement '') si `text` est la page-défi JS F5 ASM
+    ('Please enable JavaScript… Your support ID is: …'), sinon None."""
+    if not text:
+        return None
+    t = str(text)
+    tl = t.lower()
+    if "please enable javascript" not in tl and "support id is:" not in tl:
+        return None
+    m = re.search(r"support id is:\s*(\d+)", t, re.I)
+    return m.group(1) if m else ""
+
+
+def _challenge_from_diag(diag):
+    """Cherche une page-défi F5 ASM dans les dernières réponses XHR du diagnostic
+    « voile coincé » ({frame: {res: []}, top: {res: []}}). Retourne le support ID
+    (str, éventuellement '') ou None si aucune réponse n'est le défi."""
+    if not isinstance(diag, dict):
+        return None
+    for key in ("frame", "top"):
+        part = diag.get(key)
+        if not isinstance(part, dict):
+            continue
+        for r in (part.get("res") or []):
+            if not isinstance(r, dict):
+                continue
+            sid = _challenge_from_text(f"{r.get('head') or ''}\n{r.get('tail') or ''}")
+            if sid is not None:
+                return sid
+    return None
+
+
+def solve_f5_challenge_by_reload(driver, timeout=45):
+    """Résout le défi JS F5 ASM en rechargeant la page d'accueil (document complet):
+    le script /TSPD/…?type=10 s'exécute, pose le cookie et réaffiche l'application.
+    Retourne True dès que le menu (h3.ui-panelmenu-header) est revenu."""
+    print("      🔄 Rechargement complet de la page pour exécuter le script du défi F5 (TSPD)...")
+    try:
+        _accept_open_alerts(driver)
+    except Exception:
+        pass
+    try:
+        driver.switch_to.default_content()
+    except Exception:
+        pass
+    try:
+        driver.refresh()
+    except Exception as e:
+        print(f"      ⚠️  Refresh: {e}")
+        try:
+            driver.get(driver.current_url)
+        except Exception as e2:
+            print(f"      ❌ Rechargement impossible: {e2}")
+            return False
+    start = time.time()
+    while time.time() - start < timeout:
+        hp.sleep(1.5)
+        try:
+            if driver.find_elements(By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]"):
+                reset_f5_challenge()
+                print(f"      ✓ Défi F5 résolu — page d'accueil rechargée ({time.time() - start:.0f} s)")
+                return True
+        except hp.BadrBlocked:
+            raise
+        except Exception:
+            pass
+        if time.time() - start > 4:
+            try:
+                state, _url = _badr_page_state(driver)
+            except Exception:
+                state = 'unknown'
+            if state == 'login':
+                print("      ❌ Page de connexion après rechargement — session expirée, défi non résolu")
+                return False
+    print(f"      ❌ Défi F5 non résolu après {timeout} s (le menu n'est pas revenu)")
+    return False
 
 
 def _wait_save_ajax_complete(driver, timeout=25.0, start_timeout=3.0):
@@ -7524,6 +8436,12 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             return_to_home_after_error(driver)
             return False
         
+        # Checkpoints: SAUVEGARDER tous les ED_CHECKPOINT_EVERY_LOTS lots (voir ed_lot_checkpoint)
+        ckpt_key = "ED standard"
+        ckpt_lots = ed_lots_for_checkpoint(
+            dum_lots_data,
+            lambda i, d: f"{lta_reference_clean}/{d['split_index'] if d.get('is_split') else i}")
+
         # Créer un lot pour chaque DUM - avec retry pour erreurs Selenium
         MAX_LOT_RETRIES = 3
         for dum_index, dum_data in enumerate(dum_lots_data, start=1):
@@ -8332,7 +9250,16 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
                         print(f"      Dernière erreur: {error_message}")
                         return_to_home_after_error(driver)
                         return False
-        
+
+            # Checkpoint tous les N lots: SAUVEGARDER, noter la référence, revenir à l'onglet LTA
+            if ed_checkpoint_due(dum_index, len(dum_lots_data)):
+                if not ed_lot_checkpoint(driver, wait, lta_folder_path, ckpt_key,
+                                         ckpt_lots[:dum_index], ckpt_lots[dum_index:], lta_reference_clean,
+                                         search_ds=(shipper_data['serie'], shipper_data['cle'])):
+                    driver.switch_to.default_content()
+                    return_to_home_after_error(driver)
+                    return False
+
         # ==================================================================
         # FIN - Tous les lots créés
         # ==================================================================
@@ -8403,7 +9330,12 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             print(f"      ⚠️  Impossible d'extraire la référence sauvegardée: {e}")
             print(f"         (Continuera avec extraction après validation)")
             # Continuer quand même - on essaiera après validation
-        
+        record_ed_checkpoint(
+            lta_folder_path, ckpt_key, "tous les lots sauvegardés — validation en cours",
+            ckpt_lots, [],
+            {'serie': None, 'cle': None, 'reference': sauvegarde_reference} if sauvegarde_reference else None,
+            lta_reference_clean, search_ds=(shipper_data['serie'], shipper_data['cle']))
+
         # ==================================================================
         # ÉTAPE ED.14: Valider l'Etat de Dépotage
         # ==================================================================
@@ -8700,6 +9632,8 @@ def create_etat_depotage(driver, lta_folder_path, shipper_data):
             
             print("\n   ✅ Etat de Dépotage complété avec succès!")
             print(f"      Référence DS: {ds_reference}")
+            record_ed_checkpoint(lta_folder_path, ckpt_key, f"validé — DS {ds_reference}",
+                                 ckpt_lots, [], None, lta_reference_clean)
             
         except Exception as e:
             print(f"      ❌ Erreur vérification validation: {e}")
@@ -9364,6 +10298,13 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
         dum_lots_data = get_dum_lots_for_partial(partial_data, partial_config)
         print(f"\n📦 Création de {len(dum_lots_data)} lot(s) pour ce partiel...")
 
+        # Checkpoints: SAUVEGARDER tous les ED_CHECKPOINT_EVERY_LOTS lots (voir ed_lot_checkpoint)
+        ckpt_key = f"ED partiel {partial_number}"
+        ckpt_lots = ed_lots_for_checkpoint(
+            dum_lots_data,
+            lambda i, d: f"{lta_reference_format1}/"
+                         f"{d['split_id'] if d.get('is_split') and d.get('split_id') else d['dum_number']}")
+
         MAX_LOT_RETRIES = 3
         for dum_index, dum_data in enumerate(dum_lots_data, start=1):
             lot_creation_successful = False
@@ -10027,6 +10968,15 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         return_to_home_after_error(driver)
                         return False
 
+            # Checkpoint tous les N lots: SAUVEGARDER, noter la référence, revenir à l'onglet LTA
+            if ed_checkpoint_due(dum_index, len(dum_lots_data)):
+                if not ed_lot_checkpoint(driver, wait, lta_folder_path, ckpt_key,
+                                         ckpt_lots[:dum_index], ckpt_lots[dum_index:], lta_reference_format1,
+                                         search_ds=(shipper_data['serie'], shipper_data['cle'])):
+                    driver.switch_to.default_content()
+                    return_to_home_after_error(driver)
+                    return False
+
         print(f"\n   ✅ Tous les lots ({len(dum_lots_data)}) créés avec succès!")
 
         # Save ED
@@ -10042,6 +10992,9 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
         except Exception as e:
             print(f"   ❌ Erreur sauvegarde: {e}")
             raise Exception("Validation error")
+        record_ed_checkpoint(lta_folder_path, ckpt_key, "tous les lots sauvegardés — validation en cours",
+                             ckpt_lots, [], read_ed_saved_reference(driver, attempts=2),
+                             lta_reference_format1, search_ds=(shipper_data['serie'], shipper_data['cle']))
 
         # Validate ED
         print("\n✅ Validation de l'Etat de Dépotage...")
@@ -10120,6 +11073,8 @@ def create_etat_depotage_partial(driver, lta_folder_path, partial_config, partia
                         print(f"   ⚠️  Erreur extraction référence après 3 tentatives: {e}")
             
             print(f"\n✅ Etat de Dépotage PARTIEL {partial_number} créé avec succès!")
+            record_ed_checkpoint(lta_folder_path, ckpt_key, "validé", ckpt_lots, [], None,
+                                 lta_reference_format1)
             
         except Exception as e:
             print(f"   ❌ Erreur vérification validation: {e}")
@@ -13328,6 +14283,7 @@ def process_lta_folder(driver, lta_folder_path, lta_name):
                         pass
                     return_to_home_after_error(driver)
                     hp.backoff_pause(ed_attempt, "ED")
+                ED_SAVE_CLICKED['value'] = False
                 ed_result = create_etat_depotage(driver, lta_folder_path, shipper_data)
                 if ed_result is True:
                     ed_success = True
@@ -13337,6 +14293,12 @@ def process_lta_folder(driver, lta_folder_path, lta_name):
                     print("      Correction manuelle requise. Passage au LTA suivant.")
                     break
                 print(f"   ❌ ED tentative {ed_attempt + 1}/{MAX_ED_RESTARTS} échouée")
+                if ED_SAVE_CLICKED['value']:
+                    # Un checkpoint (ou la sauvegarde finale) a déjà enregistré l'ED dans BADR:
+                    # le recréer ferait un 2e ED en double → reprise MANUELLE depuis le checkpoint.
+                    print("   ⚠️  L'ED est déjà SAUVEGARDÉ dans BADR — pas de re-création automatique (doublon).")
+                    print(f"   👉 Terminez-le à la main: {os.path.basename(ed_checkpoint_file(lta_folder_path))}")
+                    break
             
             if not ed_success:
                 if ed_result is ED_CREATE_BUSINESS_ERROR:
@@ -14175,9 +15137,18 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
                             break
 
                     ED_SAVE_CLICKED['value'] = False
+                    reset_f5_challenge()
+                    # ED déjà SAUVEGARDÉ (checkpoint) mais pas validé → REPRISE, jamais un 2e ED
+                    _pending = None if is_blocage_partial else pending_ed_checkpoint(
+                        lta_folder_path, f"ED partiel {partial_num}")
                     if is_blocage_partial:
                         # Partiel fusionné avec le blocage: l'ED existe déjà → MODIFICATION
                         partial_ok = process_blocage_partial_ed(driver, lta_folder_path, partial_config, partial_num, blocage_info)
+                    elif _pending:
+                        partial_ok = resume_with_challenge_retries(
+                            driver, lta_folder_path, f"ED partiel {partial_num}",
+                            on_validated=lambda ref, n=partial_num: save_ds_validated_to_partial_config(
+                                parent_dir, lta_name, n, ref))
                     else:
                         # Create ED for this partial
                         partial_ok = create_etat_depotage_partial(driver, lta_folder_path, partial_config, partial_num)
@@ -14265,6 +15236,23 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
             print(f"   ℹ️  ED déjà créé lors d'une exécution précédente — non recréé")
             return False
 
+        # ED déjà SAUVEGARDÉ (checkpoint) mais pas validé → REPRISE, jamais un 2e ED
+        _pending = pending_ed_checkpoint(lta_folder_path, "ED standard")
+        if _pending:
+            if not resume_with_challenge_retries(
+                    driver, lta_folder_path, "ED standard",
+                    on_validated=lambda ref: write_shipper_ds_line4(lta_folder_path, ref)):
+                print("❌ Reprise de l'ED sauvegardé non terminée — voir le message ci-dessus")
+                return False
+            print("\n✅ Etat de Dépotage repris et validé!")
+            try:
+                badr_return_to_home(driver, label="Retour à l'accueil")
+            except hp.BadrBlocked:
+                raise
+            except Exception as e:
+                print(f"      ❌ Erreur retour accueil: {e}")
+            return True
+
         print(f"✓ Expéditeur: {shipper_data['shipper_name']}")
 
         # Check if has DS MEAD reference
@@ -14292,6 +15280,8 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
                     pass
                 return_to_home_after_error(driver)
                 hp.backoff_pause(ed_attempt, "ED")
+            ED_SAVE_CLICKED['value'] = False
+            reset_f5_challenge()
             ed_result = create_etat_depotage(driver, lta_folder_path, shipper_data)
             if ed_result is True:
                 ed_success = True
@@ -14301,6 +15291,32 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
                 print("      Correction manuelle requise. Passage au LTA suivant.")
                 break
             print(f"   ❌ ED tentative {ed_attempt + 1}/{MAX_ED_RESTARTS} échouée")
+            if f5_challenge_seen():
+                # Défi JS F5 ASM servi en réponse à un POST AJAX → le voile BlockUI est resté
+                # coincé. On recharge la page (le script TSPD résout le défi) puis on reprend
+                # l'ED AU CHECKPOINT (jamais de 2e ED).
+                print(f"   🧩 Défi JavaScript F5 ASM détecté (support ID {f5_challenge_support_id() or '?'}) — "
+                      f"rechargement complet pour le résoudre...")
+                if not solve_f5_challenge_by_reload(driver):
+                    print("   ❌ Défi F5 non résolu par le rechargement — arrêt (pas de nouvelle tentative)")
+                    break
+                if pending_ed_checkpoint(lta_folder_path, "ED standard"):
+                    if resume_with_challenge_retries(
+                            driver, lta_folder_path, "ED standard",
+                            on_validated=lambda ref: write_shipper_ds_line4(lta_folder_path, ref)):
+                        ed_result = True
+                        ed_success = True
+                        break
+                    print("   ❌ Reprise après défi F5 non terminée — voir le message ci-dessus")
+                    break
+                print("   ℹ️  Aucun checkpoint ED écrit avant le défi — nouvelle tentative de création")
+                continue
+            if ED_SAVE_CLICKED['value']:
+                # Un checkpoint (ou la sauvegarde finale) a déjà enregistré l'ED dans BADR:
+                # le recréer ferait un 2e ED en double → reprise MANUELLE depuis le checkpoint.
+                print("   ⚠️  L'ED est déjà SAUVEGARDÉ dans BADR — pas de re-création automatique (doublon).")
+                print(f"   👉 Terminez-le à la main: {os.path.basename(ed_checkpoint_file(lta_folder_path))}")
+                break
         
         if not ed_success:
             if ed_result is ED_CREATE_BUSINESS_ERROR:
