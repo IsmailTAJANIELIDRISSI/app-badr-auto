@@ -2748,6 +2748,53 @@ def resume_with_challenge_retries(driver, lta_folder_path, ed_key, on_validated=
     return False
 
 
+def reload_to_home_for_resume(driver):
+    """Retour à l'accueil avant une reprise au checkpoint: rechargement complet si un défi
+    F5 a été vu (voile BlockUI coincé), sinon retour accueil par l'application — et
+    rechargement complet quand même si le menu n'est pas revenu. True si le menu est là."""
+    if f5_challenge_seen():
+        return solve_f5_challenge_by_reload(driver)
+    recover_browser_to_home(driver)
+    try:
+        driver.switch_to.default_content()
+        if driver.find_elements(By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]"):
+            return True
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        pass
+    print("      ⚠️  Menu d'accueil absent après le retour accueil — rechargement complet")
+    return solve_f5_challenge_by_reload(driver)
+
+
+def resume_saved_ed_after_failure(driver, lta_folder_path, ed_key, on_validated=None, max_resumes=2):
+    """Échec en pleine saisie d'un ED DÉJÀ sauvegardé dans BADR (checkpoint écrit):
+    retour accueil (rechargement), puis REPRISE au checkpoint par Modifier une Déclaration
+    → Etat de Dépotage → Voyage Aérien — jamais un 2e ED.
+    Retourne True si l'ED est validé, False sinon, None s'il n'y a aucun checkpoint à reprendre."""
+    for n in range(1, max_resumes + 1):
+        entry = pending_ed_checkpoint(lta_folder_path, ed_key)
+        if not entry:
+            return None if n == 1 else False
+        if str(entry.get('status', '')).startswith('validation refusée'):
+            print(f"   ❌ {ed_key}: validation refusée par BADR au dernier essai — correction manuelle "
+                  f"(voir {os.path.basename(ed_checkpoint_file(lta_folder_path))})")
+            return False
+        print(f"\n   ♻️  {ed_key} déjà SAUVEGARDÉ ({entry.get('lots_sauvegardes')}/{entry.get('lots_total')} lots, "
+              f"réf. {(entry.get('ed_reference_sauvegardee') or {}).get('reference', '?')}) — "
+              f"retour accueil puis reprise au checkpoint ({n}/{max_resumes})")
+        if n > 1:
+            hp.backoff_pause(n - 1, f"reprise {ed_key}")
+        if not reload_to_home_for_resume(driver):
+            print("   ❌ Accueil non atteint — reprise impossible pour l'instant")
+            return False
+        if resume_with_challenge_retries(driver, lta_folder_path, ed_key, on_validated=on_validated):
+            return True
+    print(f"   ❌ Reprise de {ed_key} non terminée après {max_resumes} essai(s) — "
+          f"une relance de la Phase 1 reprendra au checkpoint")
+    return False
+
+
 def retry_validation_with_system_contenants(driver, wait, error_text, quantites_ctx):
     """
     Blocage + partiel — filet de sécurité après VALIDER: si BADR répond E2800435
@@ -14897,6 +14944,14 @@ def process_lta_folder(driver, lta_folder_path, lta_name):
                     print("      Correction manuelle requise. Passage au LTA suivant.")
                     break
                 print(f"   ❌ ED tentative {ed_attempt + 1}/{MAX_ED_RESTARTS} échouée")
+                if pending_ed_checkpoint(lta_folder_path, "ED standard"):
+                    # ED déjà sauvegardé (checkpoint): accueil (rechargement) puis REPRISE de CET ED
+                    if resume_saved_ed_after_failure(
+                            driver, lta_folder_path, "ED standard",
+                            on_validated=lambda ref: write_shipper_ds_line4(lta_folder_path, ref)):
+                        ed_result = True
+                        ed_success = True
+                    break
                 if ED_SAVE_CLICKED['value']:
                     # Un checkpoint (ou la sauvegarde finale) a déjà enregistré l'ED dans BADR:
                     # le recréer ferait un 2e ED en double → reprise MANUELLE depuis le checkpoint.
@@ -15761,6 +15816,14 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
 
                     print(f"\n❌ Échec {'modification ED blocage' if is_blocage_partial else 'création ED'} "
                           f"partiel {partial_num} (tentative {attempt}/{MAX_PARTIAL_ED_ATTEMPTS})")
+                    if not is_blocage_partial and pending_ed_checkpoint(lta_folder_path, f"ED partiel {partial_num}"):
+                        # ED déjà sauvegardé (checkpoint): accueil (rechargement) puis REPRISE de CET ED
+                        # par Modifier une Déclaration — jamais de 2e ED, et pas de passage au suivant.
+                        partial_ok = bool(resume_saved_ed_after_failure(
+                            driver, lta_folder_path, f"ED partiel {partial_num}",
+                            on_validated=lambda ref, n=partial_num: save_ds_validated_to_partial_config(
+                                parent_dir, lta_name, n, ref)))
+                        break
                     if ED_SAVE_CLICKED['value']:
                         print(f"   ⚠️  L'ED a été SAUVEGARDÉ dans BADR mais pas validé — pas de nouvelle tentative "
                               f"automatique (risque de doublon).")
@@ -15770,8 +15833,8 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
                 if not partial_ok:
                     if ED_SAVE_CLICKED['value']:
                         print(f"\n❌ Partiel {partial_num} NON TERMINÉ (ED sauvegardé, non validé) — passage au partiel suivant."
-                              f"\n   ⚠️  Ne relancez PAS la Phase 1 pour ce partiel avant d'avoir vérifié cet ED dans BADR "
-                              f"(une relance créerait un 2e ED).")
+                              f"\n   ℹ️  Une relance de la Phase 1 reprendra cet ED au checkpoint "
+                              f"({os.path.basename(ed_checkpoint_file(lta_folder_path))}), sans en créer un 2e.")
                     else:
                         print(f"\n❌ Partiel {partial_num} NON TRAITÉ — passage au partiel suivant "
                               f"(relancez la Phase 1: les partiels déjà faits seront ignorés)")
@@ -15895,23 +15958,21 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
                 print("      Correction manuelle requise. Passage au LTA suivant.")
                 break
             print(f"   ❌ ED tentative {ed_attempt + 1}/{MAX_ED_RESTARTS} échouée")
+            if pending_ed_checkpoint(lta_folder_path, "ED standard"):
+                # ED déjà sauvegardé (checkpoint): accueil (rechargement, défi F5 compris) puis
+                # REPRISE de CET ED par Modifier une Déclaration — jamais de 2e ED.
+                if resume_saved_ed_after_failure(
+                        driver, lta_folder_path, "ED standard",
+                        on_validated=lambda ref: write_shipper_ds_line4(lta_folder_path, ref)):
+                    ed_result = True
+                    ed_success = True
+                break
             if f5_challenge_seen():
-                # Défi JS F5 ASM servi en réponse à un POST AJAX → le voile BlockUI est resté
-                # coincé. On recharge la page (le script TSPD résout le défi) puis on reprend
-                # l'ED AU CHECKPOINT (jamais de 2e ED).
+                # Défi JS F5 ASM avant tout checkpoint: rechargement puis nouvelle création.
                 print(f"   🧩 Défi JavaScript F5 ASM détecté (support ID {f5_challenge_support_id() or '?'}) — "
                       f"rechargement complet pour le résoudre...")
                 if not solve_f5_challenge_by_reload(driver):
                     print("   ❌ Défi F5 non résolu par le rechargement — arrêt (pas de nouvelle tentative)")
-                    break
-                if pending_ed_checkpoint(lta_folder_path, "ED standard"):
-                    if resume_with_challenge_retries(
-                            driver, lta_folder_path, "ED standard",
-                            on_validated=lambda ref: write_shipper_ds_line4(lta_folder_path, ref)):
-                        ed_result = True
-                        ed_success = True
-                        break
-                    print("   ❌ Reprise après défi F5 non terminée — voir le message ci-dessus")
                     break
                 print("   ℹ️  Aucun checkpoint ED écrit avant le défi — nouvelle tentative de création")
                 continue
