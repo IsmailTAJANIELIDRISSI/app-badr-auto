@@ -19,6 +19,7 @@
   "click_wait_visible_s": 1.0,
   "max_actions_per_minute": 40,
   "max_items_per_hour": 30,
+  "f5_retry_max": 3,
   "sleep_jitter": 0.03,
   "backoff_s": [
     10,

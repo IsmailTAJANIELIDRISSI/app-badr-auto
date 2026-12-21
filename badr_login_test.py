@@ -15605,7 +15605,148 @@ def process_blocage_partial_ed(driver, lta_folder_path, partial_config, partial_
         blocked_articles=blocked_articles
     )
 
+
+# ======================================================================
+# Rejet F5 « Request Rejected » pendant une Phase 1 / Phase 2 :
+# retour à l'accueil BADR + nouvelle tentative du LTA en cours
+# ======================================================================
+# Pendant le traitement d'un LTA (Phase 1 : ED ; Phase 2 : DUMs), un rejet F5 ASM
+# « Request Rejected » (page de refus ou réponse AJAX de 244 o) ne doit plus arrêter tout le
+# run :
+#   hp.f5_recovery_scope() → le rejet lève hp.BadrF5Rejected (au lieu de hp.BadrBlocked) ;
+#   _run_with_f5_retry()   → le rattrape, ramène le navigateur à l'accueil BADR
+#                            (_recover_home_after_f5_rejection) puis relance le LTA.
+# Les checkpoints existants (ED sauvegardé → reprise « Modifier », partiels déjà validés,
+# DUMs « done » de generated_excel…) font que la nouvelle tentative reprend où elle en était.
+# Au-delà de hp.CFG['f5_retry_max'] tentatives, le rejet redevient un blocage terminal.
+
+
+def _f5_retry_limit():
+    """Nombre de nouvelles tentatives (retour accueil) par LTA après un rejet F5."""
+    try:
+        return max(0, int(hp.CFG.get("f5_retry_max", 3)))
+    except Exception:
+        return 3
+
+
+def _recover_home_after_f5_rejection(driver, label=""):
+    """Après un rejet F5 « Request Rejected » (page ou réponse AJAX) : ramène le navigateur à
+    l'accueil BADR (session ouverte, menu visible) :
+      1) via l'application — bouton « Accueil » ou vue accueil cf0 (jamais de GET direct) ;
+      2) à défaut, rechargement complet de la page (exécute le script TSPD du défi) ;
+      3) si la session a expiré (page de connexion), reconnexion (une seule par run).
+    Retourne True si l'accueil BADR est affiché."""
+    print(f"\n   🏠 Rejet F5 — retour à l'accueil BADR{(' (' + label + ')') if label else ''}…", flush=True)
+    reset_f5_challenge()
+    try:
+        _dismiss_badr_alerts(driver)
+    except Exception:
+        pass
+    try:
+        driver.switch_to.default_content()
+    except Exception:
+        pass
+
+    # 1) Via l'application : bouton « Accueil » (id=quitter) ou vue accueil cf0 de l'iframe
+    try:
+        if badr_return_to_home(driver, label="Accueil (après rejet F5)"):
+            state, _url = _badr_page_state(driver)
+            if state == 'home':
+                return True
+    except (hp.BadrF5Rejected, hp.BadrBlocked):
+        raise
+    except Exception as e:
+        print(f"      ⚠️  Retour accueil (application): {e}")
+
+    # 2) Rechargement complet : le script /TSPD/ du défi F5 s'exécute et l'application revient
+    try:
+        if solve_f5_challenge_by_reload(driver, timeout=45):
+            state, _url = _badr_page_state(driver)
+            if state == 'home':
+                return True
+    except (hp.BadrF5Rejected, hp.BadrBlocked):
+        raise
+    except Exception as e:
+        print(f"      ⚠️  Rechargement complet (défi F5): {e}")
+
+    # 3) Session expirée (page de connexion après le rechargement) → reconnexion
+    try:
+        state, _url = _badr_page_state(driver)
+    except Exception:
+        state = 'unknown'
+    if state == 'login':
+        print("      🔐 Page de connexion après le rejet F5 — reconnexion…")
+        ensure_badr_session(driver)
+        state, _url = _badr_page_state(driver)
+        if state == 'home':
+            return True
+
+    print("      ⚠️  Accueil BADR non rétabli après le rejet F5")
+    return False
+
+
+def _run_with_f5_retry(driver, fn, *args, label="", max_retries=None):
+    """Exécute fn(*args) (traitement d'UN LTA : ED en Phase 1, DUMs en Phase 2).
+
+    Si BADR renvoie un rejet F5 « Request Rejected » (page de refus ou réponse AJAX) :
+    retour à l'accueil BADR (_recover_home_after_f5_rejection) puis nouvelle tentative de fn —
+    au plus hp.CFG['f5_retry_max'] fois (pause backoff entre les tentatives). Au-delà, le rejet
+    redevient un blocage terminal (arrêt du run), exactement comme avant."""
+    if max_retries is None:
+        max_retries = _f5_retry_limit()
+    attempt = 0
+    reason = ""
+    need_recovery = False
+    while True:
+        if need_recovery:
+            # Le rejet F5 a interrompu la phase : retour à l'accueil BADR, puis nouvelle tentative.
+            # Si l'accueil n'est pas confirmé, on retente le retour à l'accueil (même budget).
+            attempt += 1
+            print("\n" + "!" * 70)
+            print(f"🔄 REJET F5 « Request Rejected »{(' — ' + label) if label else ''} — "
+                  f"retour à l'accueil et nouvelle tentative ({attempt}/{max_retries})")
+            print(f"   Signe : {reason[:300]}")
+            print("!" * 70, flush=True)
+            if attempt > max_retries:
+                print("   ❌ Rejet F5 toujours présent après toutes les tentatives — arrêt du run.",
+                      flush=True)
+                hp.report_block(reason)   # blocage terminal, comme avant
+            try:
+                with hp.f5_recovery_scope():
+                    recovered = _recover_home_after_f5_rejection(driver, label=label)
+            except hp.BadrF5Rejected as exc2:
+                reason = str(exc2)
+                recovered = False
+                print(f"   ⚠️  Rejet F5 pendant le retour à l'accueil: {reason[:200]}")
+            if hp.f5_rejection_pending():
+                hp.clear_f5_rejection()
+            hp.backoff_pause(attempt, f"reprise après rejet F5{(' — ' + label) if label else ''}")
+            if not recovered:
+                print("   ⚠️  Accueil BADR non confirmé — nouveau retour à l'accueil…", flush=True)
+                continue   # need_recovery reste vrai : on retente le retour à l'accueil
+            need_recovery = False
+            print("   ▶️  Accueil BADR rétabli — nouvelle tentative du LTA…", flush=True)
+        try:
+            with hp.f5_recovery_scope():
+                result = fn(*args)
+            if hp.f5_rejection_pending():
+                # Rejet F5 avalé par un 'except' du code de la phase (rare) : traité ici.
+                raise hp.BadrF5Rejected(hp.f5_rejection_pending())
+            return result
+        except hp.BadrF5Rejected as exc:
+            reason = str(exc)
+            hp.clear_f5_rejection()   # acquitte le rejet : le retour à l'accueil peut agir
+            need_recovery = True
+
+
 def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
+    """Phase 1 — ED d'un LTA. Un rejet F5 « Request Rejected » en cours de route est récupéré
+    par retour à l'accueil BADR + nouvelle tentative (voir _run_with_f5_retry)."""
+    return _run_with_f5_retry(driver, _process_lta_folder_ed_only_impl, lta_folder_path, lta_name,
+                              label=f"Phase 1 — {lta_name}")
+
+
+def _process_lta_folder_ed_only_impl(driver, lta_folder_path, lta_name):
     """Process LTA folder - ED creation only (Phase 1)
     
     Inclut la gestion des LTAs "blocage":
@@ -16010,6 +16151,13 @@ def process_lta_folder_ed_only(driver, lta_folder_path, lta_name):
         return False
 
 def process_lta_folder_dum_only(driver, lta_folder_path, lta_name):
+    """Phase 2 — DUMs d'un LTA. Un rejet F5 « Request Rejected » en cours de route est récupéré
+    par retour à l'accueil BADR + nouvelle tentative (voir _run_with_f5_retry)."""
+    return _run_with_f5_retry(driver, _process_lta_folder_dum_only_impl, lta_folder_path, lta_name,
+                              label=f"Phase 2 — {lta_name}")
+
+
+def _process_lta_folder_dum_only_impl(driver, lta_folder_path, lta_name):
     """Process LTA folder - DUM declarations only (Phase 2)
     
     RESILIENT VERSION: Each DUM wrapped in try-catch with automatic error recovery.

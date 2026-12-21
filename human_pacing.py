@@ -77,6 +77,10 @@ DEFAULTS = {
     "backoff_jitter": 0.2,
     # Blocage détecté: plus aucune action BADR pendant au moins N minutes
     "block_cooldown_min": 0,   # 0 = aucune pause imposée au redémarrage après un blocage
+    # Rejet F5 « Request Rejected » pendant une Phase 1 / Phase 2: nombre de retours à
+    # l'accueil BADR + nouvelles tentatives du LTA en cours avant l'arrêt du run
+    # (0 = aucune nouvelle tentative, comportement d'avant)
+    "f5_retry_max": 3,
     # Verrou "un seul bot BADR à la fois" (dossier partagé possible pour plusieurs PCs)
     "lock_dir": "",
     # Journal horodaté de chaque action BADR
@@ -176,7 +180,21 @@ class BadrBlocked(BaseException):
     Hérite de BaseException pour ne pas être avalée par les 'except Exception' de l'app."""
 
 
+class BadrF5Rejected(BaseException):
+    """Rejet F5 ASM « Request Rejected » (page de refus ou réponse AJAX) reçu pendant une phase.
+
+    Récupérable : quand la phase a ouvert f5_recovery_scope(), le run n'est pas arrêté —
+    cette exception remonte jusqu'à la boucle de phase qui ramène le navigateur à l'accueil
+    BADR et retente (badr_login_test.py, _run_with_f5_retry). Hérite de BaseException comme
+    BadrBlocked pour ne pas être avalée par les 'except Exception' de l'app.
+    """
+
+
 _blocked = {"reason": None}
+# Récupération « rejet F5 » (voir f5_recovery_scope) : quand une phase l'a armée, le rejet F5
+# « Request Rejected » lève BadrF5Rejected au lieu d'arrêter le run, et reste « en attente »
+# (pending) tant qu'il n'est pas acquitté par clear_f5_rejection().
+_f5_recovery = {"active": False, "pending": None}
 
 _NET_BLOCK_CODES = ("ERR_CONNECTION_RESET", "ERR_CONNECTION_REFUSED", "ERR_CONNECTION_CLOSED",
                     "ERR_CONNECTION_TIMED_OUT", "ERR_TIMED_OUT", "ERR_EMPTY_RESPONSE",
@@ -190,7 +208,16 @@ def _now_text():
 
 
 def report_block(reason):
-    """Arrête tout: note l'heure et la cause, prévient l'utilisateur, impose la pause."""
+    """Arrête tout: note l'heure et la cause, prévient l'utilisateur, impose la pause.
+
+    Exception : si la phase a ouvert f5_recovery_scope() et que la cause est le rejet F5
+    « Request Rejected », le run n'est PAS arrêté — BadrF5Rejected est levée pour que la
+    boucle de phase retourne à l'accueil BADR et retente. Le rejet reste « en attente » :
+    toute action suivante le relève tant que clear_f5_rejection() n'a pas été appelé."""
+    if _f5_recovery["active"] and is_f5_rejection_reason(reason):
+        _f5_recovery["pending"] = str(reason)
+        log_action("F5-REJECT", str(reason)[:160])
+        raise BadrF5Rejected(reason)
     if _blocked["reason"]:
         raise BadrBlocked(_blocked["reason"])
     _blocked["reason"] = reason
@@ -220,6 +247,8 @@ def report_block(reason):
 def _raise_if_blocked():
     if _blocked["reason"]:
         raise BadrBlocked(_blocked["reason"])
+    if _f5_recovery["pending"]:
+        raise BadrF5Rejected(_f5_recovery["pending"])
 
 
 def block_cooldown_remaining():
@@ -254,6 +283,37 @@ def is_f5_rejection_text(text):
     """Vrai si le texte (titre + corps, en minuscules) est la page de refus F5 ASM."""
     t = (text or "").lower()
     return ("request rejected" in t) or ("requested url was rejected" in t)
+
+
+def is_f5_rejection_reason(reason):
+    """Vrai si la raison est le rejet F5 ASM « Request Rejected » (page de refus ou réponse
+    AJAX), par opposition aux autres blocages (erreur réseau, 403/429…)."""
+    r = str(reason or "").lower()
+    return ("request rejected" in r) or ("requested url was rejected" in r) or ("page de refus f5" in r)
+
+
+def f5_rejection_pending():
+    """Raison du rejet F5 en attente d'acquittement (str), ou None."""
+    return _f5_recovery["pending"]
+
+
+def clear_f5_rejection():
+    """Acquitte le rejet F5 en attente (après retour à l'accueil, avant de retenter)."""
+    _f5_recovery["pending"] = None
+
+
+@contextlib.contextmanager
+def f5_recovery_scope():
+    """Contexte : pendant cette phase (traitement d'un LTA en Phase 1 / Phase 2), un rejet F5
+    « Request Rejected » (page ou AJAX) lève BadrF5Rejected au lieu d'arrêter le run —
+    l'appelant ramène le navigateur à l'accueil BADR et retente (_run_with_f5_retry).
+    Hors de ce contexte, le rejet bloque le run comme avant (report_block)."""
+    prev = _f5_recovery["active"]
+    _f5_recovery["active"] = True
+    try:
+        yield
+    finally:
+        _f5_recovery["active"] = prev
 
 
 # Tolérance ciblée : pendant la navigation d'ouverture de session, la page de refus F5
@@ -885,6 +945,10 @@ def install():
         if issubclass(exc_type, BadrBlocked):
             print_summary()
             print(f"🛑 Arrêt: BADR bloque nos connexions ({exc}). Relancez après la pause.", flush=True)
+            sys.exit(2)
+        if issubclass(exc_type, BadrF5Rejected):
+            print_summary()
+            print(f"🛑 Arrêt: rejet F5 « Request Rejected » non récupéré ({exc}).", flush=True)
             sys.exit(2)
         previous_hook(exc_type, exc, tb)
 
