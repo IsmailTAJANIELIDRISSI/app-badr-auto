@@ -536,7 +536,10 @@ def start_fresh_edge():
         # "--disable-web-security",  # Désactive sécurité web (pour automatisation)
     ]
     
-    subprocess.Popen(command)
+    # Handles redirigés vers DEVNULL : Edge ne doit PAS hériter des pipes stdout/stderr du
+    # parent (GUI) — sinon le pipe reste ouvert après la fin du script et le GUI se fige
+    # (readline() n'atteint jamais EOF et le traceback d'erreur n'est jamais lu).
+    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     hp.sleep(6)  # Augmenté de 4 à 6 secondes pour laisser Edge se stabiliser complètement
     
     print("✓ Edge lancé avec un profil vierge")
@@ -2123,9 +2126,9 @@ def click_ed_menu_action(driver, wait, label, fallback_id):
 # lots restants notés dans <LTA>_ed_checkpoints.json, à côté du fichier shipper .txt).
 # 0 = désactivé (ancien comportement: une seule sauvegarde à la fin).
 try:
-    ED_CHECKPOINT_EVERY_LOTS = max(0, int(os.getenv('ED_CHECKPOINT_EVERY_LOTS', '6')))
+    ED_CHECKPOINT_EVERY_LOTS = max(0, int(os.getenv('ED_CHECKPOINT_EVERY_LOTS', '4')))
 except ValueError:
-    ED_CHECKPOINT_EVERY_LOTS = 6
+    ED_CHECKPOINT_EVERY_LOTS = 4
 
 
 def ed_checkpoint_due(lots_done, lots_total):
@@ -15686,7 +15689,7 @@ def _recover_home_after_f5_rejection(driver, label=""):
 
 
 def _run_with_f5_retry(driver, fn, *args, label="", max_retries=None):
-    """Exécute fn(*args) (traitement d'UN LTA : ED en Phase 1, DUMs en Phase 2).
+    """Exécute fn(driver, *args) (traitement d'UN LTA : ED en Phase 1, DUMs en Phase 2).
 
     Si BADR renvoie un rejet F5 « Request Rejected » (page de refus ou réponse AJAX) :
     retour à l'accueil BADR (_recover_home_after_f5_rejection) puis nouvelle tentative de fn —
@@ -15728,7 +15731,7 @@ def _run_with_f5_retry(driver, fn, *args, label="", max_retries=None):
             print("   ▶️  Accueil BADR rétabli — nouvelle tentative du LTA…", flush=True)
         try:
             with hp.f5_recovery_scope():
-                result = fn(*args)
+                result = fn(driver, *args)
             if hp.f5_rejection_pending():
                 # Rejet F5 avalé par un 'except' du code de la phase (rare) : traité ici.
                 raise hp.BadrF5Rejected(hp.f5_rejection_pending())
