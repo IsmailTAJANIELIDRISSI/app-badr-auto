@@ -2124,17 +2124,51 @@ def click_ed_menu_action(driver, wait, label, fallback_id):
 # Si BADR / le PC tombe en cours de route, l'ED existe déjà dans BADR avec les lots
 # sauvegardés: on le termine À LA MAIN à partir du dernier checkpoint (référence ED +
 # lots restants notés dans <LTA>_ed_checkpoints.json, à côté du fichier shipper .txt).
-# 0 = désactivé (ancien comportement: une seule sauvegarde à la fin).
-try:
-    ED_CHECKPOINT_EVERY_LOTS = max(0, int(os.getenv('ED_CHECKPOINT_EVERY_LOTS', '4')))
-except ValueError:
-    ED_CHECKPOINT_EVERY_LOTS = 4
+# Calendrier: 1re sauvegarde après ED_CHECKPOINT_EVERY_LOTS lots (4), puis toutes les
+# 2 ou 3 lots au hasard (ED_CHECKPOINT_GAP_MIN..ED_CHECKPOINT_GAP_MAX), ex. 4, 6, 9, 11, 13, 16.
+# ED_CHECKPOINT_EVERY_LOTS=0 = désactivé (une seule sauvegarde à la fin).
+def _env_int(name, default):
+    try:
+        return max(0, int(os.getenv(name, str(default))))
+    except ValueError:
+        return default
+
+
+ED_CHECKPOINT_EVERY_LOTS = _env_int('ED_CHECKPOINT_EVERY_LOTS', 4)   # 1re sauvegarde
+ED_CHECKPOINT_GAP_MIN = max(1, _env_int('ED_CHECKPOINT_GAP_MIN', 2))
+ED_CHECKPOINT_GAP_MAX = max(ED_CHECKPOINT_GAP_MIN, _env_int('ED_CHECKPOINT_GAP_MAX', 3))
+
+# État du calendrier de l'ED en cours: un compteur de lots qui repart à 1 (ou recule)
+# signifie une nouvelle saisie (nouvel ED, reprise ou redémarrage) → calendrier remis à zéro.
+_ED_CKPT_SCHEDULE = {'last': 0, 'next': None}
+
+
+def reset_ed_checkpoint_schedule(first_gap=None):
+    """Remet le calendrier à zéro. first_gap=None → 1re sauvegarde après
+    ED_CHECKPOINT_EVERY_LOTS lots; sinon après first_gap lots."""
+    first = ED_CHECKPOINT_EVERY_LOTS if first_gap is None else first_gap
+    _ED_CKPT_SCHEDULE['last'] = 0
+    _ED_CKPT_SCHEDULE['next'] = first
+
+
+def _random_ed_checkpoint_gap():
+    return random.randint(ED_CHECKPOINT_GAP_MIN, ED_CHECKPOINT_GAP_MAX)
 
 
 def ed_checkpoint_due(lots_done, lots_total):
-    """Vrai après chaque bloc de N lots, sauf après le dernier (la sauvegarde finale suit)."""
-    return (ED_CHECKPOINT_EVERY_LOTS > 0 and lots_done < lots_total
-            and lots_done % ED_CHECKPOINT_EVERY_LOTS == 0)
+    """Vrai quand le calendrier tombe sur ce lot (1re fois après 4 lots, puis tous les
+    2 ou 3 lots au hasard), jamais après le dernier lot (la sauvegarde finale suit)."""
+    if ED_CHECKPOINT_EVERY_LOTS <= 0:
+        return False
+    if _ED_CKPT_SCHEDULE['next'] is None or lots_done <= _ED_CKPT_SCHEDULE['last']:
+        reset_ed_checkpoint_schedule()
+    _ED_CKPT_SCHEDULE['last'] = lots_done
+    if lots_done >= lots_total or lots_done < _ED_CKPT_SCHEDULE['next']:
+        return False
+    gap = _random_ed_checkpoint_gap()
+    _ED_CKPT_SCHEDULE['next'] = lots_done + gap
+    print(f"      💾 Checkpoint au lot {lots_done}/{lots_total} — prochain dans {gap} lot(s)")
+    return True
 
 
 def ed_lots_for_checkpoint(dum_lots_data, ref_fn):
@@ -2632,6 +2666,8 @@ def resume_ed_from_checkpoint(driver, lta_folder_path, ed_key, entry, on_validat
         done = [l for l in all_lots if l not in to_add]
         print(f"   ✓ {len(done)} lot(s) déjà dans BADR — {len(to_add)} lot(s) à ajouter")
 
+        # ED déjà sauvegardé dans BADR: pas de 1re étape de 4, directement 2 ou 3 lots au hasard
+        reset_ed_checkpoint_schedule(first_gap=_random_ed_checkpoint_gap())
         for k, lot in enumerate(to_add, start=1):
             print(f"\n   🔹 Lot {lot.get('n')}/{len(all_lots)} ({lot.get('dum')}) — {lot.get('reference_lot')}")
             added = False
