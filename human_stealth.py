@@ -107,7 +107,8 @@ STEALTH_JS = r"""
     'domAutomation', 'domAutomationController', '__lastWatirAlert', '__lastWatirConfirm',
     '__lastWatirPrompt', '_WEBDRIVER_ELEM_CACHE', '__webdriverFuncgeb', '__playwright__binding__',
     '__pw_manual', '__PW_inspect', '__nightmare', '_phantom', 'callPhantom', '__stopAllTimers',
-    '__webdriver_script_fn', '__chrome_asyncScriptInfo'];
+    '__webdriver_script_fn', '__chrome_asyncScriptInfo', '__pwInitScripts', '__playwright_target__',
+    '__playwright_binding__', '__pw_script_functions', '__pw_manual_binding'];
   for (var i = 0; i < junk.length; i++) { try { delete window[junk[i]]; } catch (e) {} }
   function scrub(obj) {
     try {
@@ -124,9 +125,21 @@ STEALTH_JS = r"""
   try {
     var d = Object.getOwnPropertyDescriptor(Navigator.prototype, 'webdriver');
     if (d && d.get && d.get.call(navigator) === true) {
+      var fakeGet = function get() { return false; };
+      try { Object.defineProperty(fakeGet, 'name', { value: 'get webdriver', configurable: true }); } catch (e2) {}
       Object.defineProperty(Navigator.prototype, 'webdriver', {
-        get: function () { return false; }, configurable: true
+        get: fakeGet, enumerable: d.enumerable, configurable: true
       });
+      // Function.prototype.toString doit toujours répondre "[native code]" pour
+      // le getter remplacé — sinon une page détecte le patch avec
+      // /\[native code\]/.test(Navigator.prototype.__lookupGetter__('webdriver')).
+      var nativeStr = Function.prototype.toString;
+      var fakeToString = function toString() {
+        if (this === fakeGet) return 'function get webdriver() { [native code] }';
+        if (this === fakeToString) return 'function toString() { [native code] }';
+        return nativeStr.apply(this, arguments);
+      };
+      Function.prototype.toString = fakeToString;
     }
   } catch (e) {}
   try {
@@ -1333,7 +1346,7 @@ class _Stealth:
             return False
         return True
 
-    def _pick_candidate(self, g, prefer=None):
+    def _pick_candidate(self, g, prefer=None, el=None):
         tvw, tvh = self._refresh_vp()
         cands = g.get("cands") or []
         if prefer:
@@ -1352,8 +1365,55 @@ class _Stealth:
                 continue
             if not self._top_point_ok(tx, ty, g):
                 continue
-            return c
+            return self._jitter_candidate(g, c, el=el) if el is not None else c
         return None
+
+    def _jitter_candidate(self, g, c, el=None):
+        """Petit décalage aléatoire autour du centre (une main ne clique jamais
+        exactement au milieu). Le point reste dans la boîte du candidat, dans le
+        cadre et sur la cible (hit-test) ; sinon on garde le centre (avant)."""
+        try:
+            w = float(c.get("w") or 0.0)
+            h = float(c.get("h") or 0.0)
+            if w < 8.0 or h < 8.0:
+                return c
+            rx = min(7.0, max(1.5, w * 0.09), w / 2.0 - 1.0)
+            ry = min(5.0, max(1.2, h * 0.11), h / 2.0 - 1.0)
+            if rx <= 0.5 or ry <= 0.5:
+                return c
+            dx = max(-rx, min(rx, self.rng.gauss(0.0, rx * 0.55)))
+            dy = max(-ry, min(ry, self.rng.gauss(0.0, ry * 0.55)))
+            if abs(dx) < 0.6 and abs(dy) < 0.6:
+                return c
+            lx = float(c.get("lx", 0.0)) + dx
+            ly = float(c.get("ly", 0.0)) + dy
+            tx = float(c.get("tx", 0.0)) + dx
+            ty = float(c.get("ty", 0.0)) + dy
+            if not (1 <= lx <= g.get("vw", 0) - 1 and 1 <= ly <= g.get("vh", 0) - 1):
+                return c
+            tvw, tvh = self._refresh_vp()
+            if not (1 <= tx <= tvw - 1 and 1 <= ty <= tvh - 1):
+                return c
+            if not self._top_point_ok(tx, ty, g):
+                return c
+            if el is not None:
+                try:
+                    ok = _exec_native(
+                        self.driver,
+                        "var t=document.elementFromPoint(arguments[1],arguments[2]);"
+                        "return !!(t && (t===arguments[0] || arguments[0].contains(t) "
+                        "|| t.contains(arguments[0])));",
+                        el, round(lx, 1), round(ly, 1))
+                    if ok is False:
+                        return c
+                except Exception:
+                    pass
+            nc = dict(c)
+            nc["lx"], nc["ly"], nc["tx"], nc["ty"] = lx, ly, tx, ty
+            nc["jit"] = True
+            return nc
+        except Exception:
+            return c
 
     def _geom_clickable(self, g):
         """Vrai si la géométrie courante fournit au moins un point de clic réellement
@@ -1496,13 +1556,13 @@ class _Stealth:
             g = self._geom(drv, el)
         if not g or not g.get("ok") or g.get("disabled"):
             return False
-        cand = self._pick_candidate(g, prefer)
+        cand = self._pick_candidate(g, prefer, el=el)
         if cand is None:
             self._scroll_into_view(drv, el)
             g = self._geom(drv, el)
             if not g or not g.get("ok"):
                 return False
-            cand = self._pick_candidate(g, prefer)
+            cand = self._pick_candidate(g, prefer, el=el)
         if cand is None:
             return False
         self._click_cand(cand, g)
@@ -1524,11 +1584,11 @@ class _Stealth:
                 g = self._geom(drv, el)
                 if not g or not g.get("ok"):
                     raise _FallbackAfterPace()
-                cand = self._pick_candidate(g)
+                cand = self._pick_candidate(g, el=el)
                 if cand is None:
                     self._scroll_into_view(drv, el)
                     g = self._geom(drv, el)
-                    cand = self._pick_candidate(g) if g and g.get("ok") else None
+                    cand = self._pick_candidate(g, el=el) if g and g.get("ok") else None
                 if cand is None and g and g.get("ok"):
                     # Voile visible au point de clic (BlockUI « Traitement en cours… », ex. viewBlock
                     # du document racine qui bloque layoutBodyScd) : un humain attend qu'il
@@ -1541,7 +1601,7 @@ class _Stealth:
                             g = self._geom(drv, el)
                             if not g or not g.get("ok"):
                                 break
-                            cand = self._pick_candidate(g)
+                            cand = self._pick_candidate(g, el=el)
                             if cand is not None:
                                 break
                         if cand is None and g and g.get("ok"):
