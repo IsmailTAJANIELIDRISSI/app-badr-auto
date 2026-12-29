@@ -804,12 +804,13 @@ def _f5_rejected_page(driver):
     except Exception:
         pass
     low = (title + ' ' + html).lower()
-    rejected = ('request rejected' in low) or ('requested url was rejected' in low)
+    rejected = (('request rejected' in low) or ('requested url was rejected' in low)
+                or ('request url was rejected' in low))
     if rejected and len(html) > _F5_REJECT_MAX_HTML:
         rejected = False   # grande page de l'application, pas la page de refus F5
     sid = ''
     if rejected:
-        m = re.search(r'support\s*id\s*is\s*:?\s*(\d{5,})', html + ' ' + title, re.I)
+        m = re.search(r'support\s*id\s*(?:is)?\s*:?\s*(\d{5,})', html + ' ' + title, re.I)
         if m:
             sid = m.group(1)
     return rejected, sid, title
@@ -5336,9 +5337,42 @@ def _blocker_stuck(driver, min_age=10.0):
 
 
 def recover_from_stuck_blocker(driver, label="voile BlockUI coincé", timeout=45):
-    """Voile BlockUI coincé (XHR sans réponse ou compteur AJAX bloqué) : recharge le document
-    complet (même remède que le défi F5 — l'état JS de la page est remis à zéro), se reconnecte
-    si la session a expiré, et retourne True si l'accueil BADR (menu) est revenu."""
+    """Voile BlockUI coincé (XHR sans réponse ou compteur AJAX bloqué) : archive l'état
+    (logs/badr_stuck_blocker_*.json) puis recharge le document complet (même remède que le
+    défi F5 — l'état JS de la page est remis à zéro). Si le rechargement reçoit le rejet F5
+    « Request Rejected » (page de refus servie au DOCUMENT, pas dans les réponses AJAX — cas
+    du DUM 16 du 29/12) : même remède que la Phase 1 → effacement des cookies du profil
+    (cookie de session ASM collant), page de connexion et reconnexion. Si le rejet persiste,
+    hp.report_block lève BadrF5Rejected dans f5_recovery_scope (retour accueil + nouvelle
+    tentative, _run_with_f5_retry) ou bloque le run hors scope.
+    Retourne True si l'accueil BADR (menu) est de nouveau affiché."""
+    # 0) Archiver l'état AVANT le rechargement : le document (et son anneau __badrXhr) va
+    #    être remplacé — sans ce dump les dernières requêtes seraient perdues.
+    try:
+        _pend0 = _pending_ajax(driver)
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        _pend0 = []
+    try:
+        _diag0 = _stuck_diag(driver)
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        _diag0 = {}
+    try:
+        _blk0 = list(_visible_blockers(driver))
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        _blk0 = []
+    try:
+        _log_stuck_blocker(_blk0, timeout, _pend0, _diag0, None)
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        pass
+
     print(f"      ♻️  {label} — rechargement complet de la page (état JS remis à zéro)...")
     ok = False
     try:
@@ -5348,6 +5382,55 @@ def recover_from_stuck_blocker(driver, label="voile BlockUI coincé", timeout=45
     except Exception as e:
         print(f"      ⚠️  Rechargement: {e}")
         ok = False
+
+    # 1) Le rechargement a reçu le rejet F5 « Request Rejected » (niveau document) : cas du
+    #    DUM 16 du 29/12 — le rejet n'était pas dans les réponses AJAX (XHR jamais répondue)
+    #    mais la requête de rechargement, elle, est refusée.
+    if not ok:
+        try:
+            rej, sid, title = _f5_rejected_page(driver)
+        except Exception:
+            rej, sid, title = (False, '', '')
+        if rej:
+            print(f"      🧱 Rejet F5 « {title or 'Request Rejected'} » reçu AU RECHARGEMENT "
+                  f"(support ID {sid or '?'}) :")
+            print("         → F5 a refusé la requête DOCUMENT (le rechargement) ; le cookie de")
+            print("           session ASM (TSPD/TS) du profil est marqué — même remède que la Phase 1 :")
+            print("           effacement des cookies du profil, page de connexion, reconnexion.")
+            # Les dernières XHR de l'ancienne page sont déjà dans logs/badr_stuck_blocker_*.json.
+            recovered = False
+            try:
+                with hp.tolerate_f5_rejection():
+                    recovered = _recover_from_sticky_f5_rejection(driver)
+            except hp.BadrBlocked:
+                raise
+            except Exception as e:
+                print(f"      ⚠️  Nettoyage cookies / page de connexion: {e}")
+                recovered = False
+            if recovered:
+                print("      🔐 Reconnexion après nettoyage des cookies (rejet F5 collant)…")
+                logged = False
+                try:
+                    with hp.tolerate_f5_rejection():
+                        logged = navigate_and_login(driver)
+                except hp.BadrBlocked:
+                    raise
+                except Exception as e:
+                    print(f"      ⚠️  Reconnexion: {e}")
+                    logged = False
+                try:
+                    state, _u = _badr_page_state(driver)
+                except Exception:
+                    state = 'unknown'
+                if state == 'home':
+                    print(f"      ✓ Accueil BADR retrouvé après rejet F5 nettoyé ({label})")
+                    return True
+                print("      ⚠️  Accueil non revenu après reconnexion")
+            # Toujours rejeté : remonter comme en Phase 1 — BadrF5Rejected dans
+            # f5_recovery_scope (retour accueil + nouvelle tentative) ; hors scope → blocage.
+            hp.report_block("Page de refus du serveur: " + (title or "request rejected"))
+            return False
+
     if not ok:
         try:
             state, _url = _badr_page_state(driver)
@@ -5510,6 +5593,25 @@ def solve_f5_challenge_by_reload(driver, timeout=45, f5=True):
         except Exception:
             pass
         if time.time() - start > 4:
+            # Rejet F5 « Request Rejected » servi au DOCUMENT (la requête de rechargement
+            # elle-même) : cas du DUM 16 du 29/12 — le rejet n'apparaissait pas dans les
+            # réponses AJAX (XHR sans réponse), seulement quand la page était rechargée.
+            try:
+                _rej, _rsid, _rtitle = _f5_rejected_page(driver)
+            except Exception:
+                _rej, _rsid, _rtitle = (False, '', '')
+            if _rej:
+                print(f"      🧱 Rejet F5 « {_rtitle or 'Request Rejected'} » reçu EN RÉPONSE AU "
+                      f"RECHARGEMENT (support ID {_rsid or '?'}) —")
+                print("         le rejet est servi au niveau DOCUMENT (pas dans les réponses XHR) :")
+                print("         F5 a marqué le cookie de session ASM du profil pour cette requête.")
+                try:
+                    _ev = hp._f5_evidence(driver)
+                    if _ev:
+                        print(f"         📎 Preuves XHR:{_ev}")
+                except Exception:
+                    pass
+                return False
             try:
                 state, _url = _badr_page_state(driver)
             except Exception:
@@ -16007,6 +16109,38 @@ def _recover_home_after_f5_rejection(driver, label=""):
         raise
     except Exception as e:
         print(f"      ⚠️  Rechargement complet (défi F5): {e}")
+
+    # 2b) Le rechargement a reçu la PAGE de refus F5 « Request Rejected » (cas du 29/12) :
+    #      le cookie de session ASM du profil est marqué → même remède qu'à l'ouverture de
+    #      session (Phase 1) : effacer les cookies du profil, page de connexion, reconnexion.
+    try:
+        _rej2, _sid2, _title2 = _f5_rejected_page(driver)
+    except Exception:
+        _rej2, _sid2, _title2 = (False, '', '')
+    if _rej2:
+        print(f"      🧱 Rejet F5 « {_title2 or 'Request Rejected'} » reçu AU RECHARGEMENT "
+              f"(support ID {_sid2 or '?'}) —")
+        print("         effacement des cookies du profil (cookie ASM collant) puis page de connexion…")
+        _cleaned = False
+        try:
+            with hp.tolerate_f5_rejection():
+                _cleaned = _recover_from_sticky_f5_rejection(driver)
+        except (hp.BadrF5Rejected, hp.BadrBlocked):
+            raise
+        except Exception as e:
+            print(f"      ⚠️  Nettoyage cookies / page de connexion: {e}")
+        if _cleaned:
+            try:
+                with hp.tolerate_f5_rejection():
+                    if navigate_and_login(driver):
+                        state, _url = _badr_page_state(driver)
+                        if state == 'home':
+                            print("      ✓ Accueil BADR retrouvé après nettoyage des cookies (rejet F5)")
+                            return True
+            except (hp.BadrF5Rejected, hp.BadrBlocked):
+                raise
+            except Exception as e:
+                print(f"      ⚠️  Reconnexion après nettoyage: {e}")
 
     # 3) Session expirée (page de connexion après le rechargement) → reconnexion
     try:
