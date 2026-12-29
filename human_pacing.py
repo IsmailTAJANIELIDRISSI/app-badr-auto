@@ -32,6 +32,13 @@ import time
 from collections import deque
 from datetime import datetime, timedelta
 
+# Alertes e-mail (défi/rejet F5, blocage, récupération…) : module local human_notify.py.
+# L'envoi se fait en arrière-plan ; une erreur d'e-mail n'arrête jamais l'automatisation.
+try:
+    import human_notify as _human_notify
+except Exception:  # pragma: no cover - module absent : les alertes sont simplement ignorées
+    _human_notify = None
+
 # Console Windows en cp1252 (lancement manuel sans PYTHONIOENCODING): un "≈" ou "🛑"
 # ne doit jamais faire planter le bot — on remplace le caractère au lieu de lever.
 for _stream in (sys.stdout, sys.stderr):
@@ -207,6 +214,18 @@ def _now_text():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def notify_alert(kind, detail="", context=""):
+    """Alerte e-mail à l'équipe (voir human_notify.py) : défi/rejet F5, blocage, voile
+    BlockUI coincé, session expirée, récupération automatique — Phase 1 comme Phase 2.
+    N'attend pas la fin de l'envoi (thread d'arrière-plan) et ne lève jamais."""
+    if _human_notify is None:
+        return False
+    try:
+        return bool(_human_notify.alert(kind, detail, context))
+    except Exception:
+        return False
+
+
 def report_block(reason):
     """Arrête tout: note l'heure et la cause, prévient l'utilisateur, impose la pause.
 
@@ -217,6 +236,8 @@ def report_block(reason):
     if _f5_recovery["active"] and is_f5_rejection_reason(reason):
         _f5_recovery["pending"] = str(reason)
         log_action("F5-REJECT", str(reason)[:160])
+        notify_alert("REJET F5 « Request Rejected » — récupération automatique", str(reason),
+                     "f5_recovery_scope actif : retour à l'accueil + nouvelle tentative (Phase 1/2)")
         raise BadrF5Rejected(reason)
     if _blocked["reason"]:
         raise BadrBlocked(_blocked["reason"])
@@ -231,6 +252,8 @@ def report_block(reason):
         except OSError:
             pass
     log_action("BLOCKED", reason)
+    notify_alert("BLOCAGE BADR — arrêt du run", str(reason),
+                 f"pause {cooldown} min — état {os.path.basename(STATE_FILE)}")
     print("\n" + "!" * 70)
     print("🛑 BADR SEMBLE NOUS BLOQUER — ARRÊT DE CETTE EXÉCUTION")
     print(f"   Heure : {_now_text()}")
@@ -782,11 +805,17 @@ def startup_guard():
             print("\nℹ️  Blocage précédent = page F5 « Request Rejected » à la connexion (cookie de session ASM).")
             print("   La pause n'aiderait pas : les cookies du profil d'automatisation vont être effacés")
             print("   et la page de connexion rechargée automatiquement (une seule tentative).")
+            notify_alert("BLOCAGE F5 collant effacé au démarrage",
+                         str((state or {}).get("reason") or reason)[:200],
+                         "navigate_and_login va effacer les cookies du profil et recharger la page de connexion")
             clear_block_state()
         else:
             print("\n🛑 Démarrage refusé: BADR nous a bloqués récemment.")
             print(f"   Blocage noté le {state.get('blocked_at')} — {state.get('reason')}")
             print(f"   Réessayez après {state.get('retry_after')} (encore {remaining // 60 + 1} min).")
+            notify_alert("DÉMARRAGE REFUSÉ — blocage BADR récent",
+                         f"{state.get('blocked_at')} — {state.get('reason')}",
+                         f"pause jusqu'à {state.get('retry_after')}")
             sys.exit(2)
     if not acquire_run_lock():
         print("\n🛑 Un autre bot BADR tourne déjà (Phase 1 ou Phase 2 sur ce PC / ce réseau).")

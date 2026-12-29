@@ -850,6 +850,9 @@ def _recover_from_sticky_f5_rejection(driver):
     print(f"\n↩️  Page de refus F5 « {title or 'Request Rejected'} » à l'ouverture "
           f"(support ID {sid or '?'}) — cookie de session ASM du profil d'automatisation.")
     print("   → suppression des cookies du profil d'automatisation puis rechargement de la page de connexion...")
+    hp.notify_alert("REJET F5 « Request Rejected » à l'ouverture (login)",
+                    f"support ID {sid or '?'} — cookie ASM collant : effacement des cookies du profil + page de connexion",
+                    "navigation d'ouverture de session (navigate_and_login)")
     hp.sleep(1.0)
     ok, methode, avant = _clear_automation_profile_cookies(driver)
     if not ok:
@@ -872,6 +875,8 @@ def _recover_from_sticky_f5_rejection(driver):
         hp.report_block(f"Page de refus du serveur: {title2[:80] or 'request rejected'}")
         return False
     print("   ✓ Page de connexion rechargée sans rejet F5.")
+    hp.notify_alert("RÉCUPÉRATION OK — rejet F5 nettoyé à la connexion",
+                    f"support ID {sid or '?'} — cookies effacés, page de connexion chargée sans rejet")
     return True
 
 
@@ -2779,9 +2784,15 @@ def resume_with_challenge_retries(driver, lta_folder_path, ed_key, on_validated=
             return False
         if attempt >= max_challenges:
             print(f"   ❌ Défi F5 ASM encore présent après {max_challenges} reprises — arrêt")
+            hp.notify_alert("DÉFI F5 ASM — reprises épuisées",
+                            f"toujours présent après {max_challenges} reprises — arrêt de la reprise",
+                            "ED sauvegardé non validé")
             return False
         print(f"\n   🧩 Défi F5 ASM pendant la reprise (tentative {attempt}/{max_challenges}, "
               f"support ID {f5_challenge_support_id() or '?'}) — rechargement complet puis reprise au checkpoint...")
+        hp.notify_alert("REPRISE ED après défi F5",
+                        f"tentative {attempt}/{max_challenges} — support ID {f5_challenge_support_id() or '?'}",
+                        "rechargement complet puis reprise au même checkpoint")
         if not solve_f5_challenge_by_reload(driver):
             print("   ❌ Défi F5 ASM non résolu par le rechargement — arrêt de la reprise")
             return False
@@ -4920,6 +4931,9 @@ def wait_for_ui_blocker_disappear(driver, timeout=10):
                 print(f"         ↳ 🧩 DÉFI JavaScript F5 ASM en réponse AJAX — page « Please enable JavaScript… » "
                       f"(support ID {_chal_sid or '?'})")
                 print("            → résolu uniquement par un rechargement complet de la page (script TSPD)")
+                hp.notify_alert("DÉFI F5 ASM « Please enable JavaScript… » (réponse AJAX)",
+                                f"support ID {_chal_sid or '?'} — voile BlockUI coincé (Phase 1/2)",
+                                "défi à résoudre par rechargement complet de la page (script TSPD)")
             # Verdict + journal complet du voile coincé (logs/badr_stuck_blocker_*.json) : XHR en
             # attente, compteurs AJAX, dernières XHR — pour savoir si c'est F5, une requête sans
             # réponse ou un voile orphelin, même quand le défi F5 n'est pas détecté.
@@ -5372,6 +5386,13 @@ def recover_from_stuck_blocker(driver, label="voile BlockUI coincé", timeout=45
         raise
     except Exception:
         pass
+    try:
+        _vcode, _vtext = _stuck_blocker_verdict(_diag0, _pend0)
+    except Exception:
+        _vcode, _vtext = "?", ""
+    hp.notify_alert("VOILE BLOCKUI COINCÉ — rechargement complet",
+                    f"{label} — verdict: {_vcode} — {str(_vtext)[:220]}",
+                    "état complet dans logs/badr_stuck_blocker_*.json")
 
     print(f"      ♻️  {label} — rechargement complet de la page (état JS remis à zéro)...")
     ok = False
@@ -5397,6 +5418,9 @@ def recover_from_stuck_blocker(driver, label="voile BlockUI coincé", timeout=45
             print("         → F5 a refusé la requête DOCUMENT (le rechargement) ; le cookie de")
             print("           session ASM (TSPD/TS) du profil est marqué — même remède que la Phase 1 :")
             print("           effacement des cookies du profil, page de connexion, reconnexion.")
+            hp.notify_alert("REJET F5 « Request Rejected » AU RECHARGEMENT (voile coincé)",
+                            f"support ID {sid or '?'} — {label}",
+                            "cookie ASM marqué → effacement des cookies du profil + reconnexion")
             # Les dernières XHR de l'ancienne page sont déjà dans logs/badr_stuck_blocker_*.json.
             recovered = False
             try:
@@ -5424,6 +5448,8 @@ def recover_from_stuck_blocker(driver, label="voile BlockUI coincé", timeout=45
                     state = 'unknown'
                 if state == 'home':
                     print(f"      ✓ Accueil BADR retrouvé après rejet F5 nettoyé ({label})")
+                    hp.notify_alert("RÉCUPÉRATION OK — accueil retrouvé après rejet F5",
+                                    f"{label} — cookies effacés, reconnexion, accueil BADR affiché")
                     return True
                 print("      ⚠️  Accueil non revenu après reconnexion")
             # Toujours rejeté : remonter comme en Phase 1 — BadrF5Rejected dans
@@ -5483,6 +5509,9 @@ def _f5_abort_lot(lot_label=None):
         print(f"      🧩 Défi F5 ASM détecté (support ID {f5_challenge_support_id() or '?'}) — "
               f"abandon immédiat{where} sans nouvelle tentative (voile BlockUI coincé) : "
               f"rechargement puis reprise au checkpoint")
+        hp.notify_alert("DÉFI F5 ASM — lot abandonné, reprise au checkpoint",
+                        f"support ID {f5_challenge_support_id() or '?'}{where} — voile BlockUI coincé",
+                        "rechargement complet puis reprise depuis le dernier checkpoint (pas de 2e ED)")
     return True
 
 
@@ -5548,6 +5577,9 @@ def _f5_challenge_probe(driver):
     print(f"      🧩 DÉFI JavaScript F5 ASM en réponse AJAX — page « Please enable JavaScript… » "
           f"(support ID {sid or '?'})")
     print("         → résolu uniquement par un rechargement complet de la page (script TSPD)")
+    hp.notify_alert("DÉFI F5 ASM « Please enable JavaScript… » (réponse AJAX)",
+                    f"support ID {sid or '?'} — voile BlockUI coincé (Phase 1/2)",
+                    "défi à résoudre par rechargement complet de la page (script TSPD)")
     return True
 
 
@@ -5583,10 +5615,15 @@ def solve_f5_challenge_by_reload(driver, timeout=45, f5=True):
         try:
             if driver.find_elements(By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]"):
                 reset_f5_challenge()
+                _reload_s = time.time() - start
                 if f5:
-                    print(f"      ✓ Défi F5 résolu — page d'accueil rechargée ({time.time() - start:.0f} s)")
+                    print(f"      ✓ Défi F5 résolu — page d'accueil rechargée ({_reload_s:.0f} s)")
+                    hp.notify_alert("DÉFI F5 RÉSOLU — rechargement complet OK",
+                                    f"page d'accueil rechargée en {_reload_s:.0f} s (script TSPD exécuté)")
                 else:
-                    print(f"      ✓ Page rechargée — accueil revenu ({time.time() - start:.0f} s)")
+                    print(f"      ✓ Page rechargée — accueil revenu ({_reload_s:.0f} s)")
+                    hp.notify_alert("RECHARGEMENT OK — accueil revenu",
+                                    f"page rechargée en {_reload_s:.0f} s (voile BlockUI coincé / reprise)")
                 return True
         except hp.BadrBlocked:
             raise
@@ -5605,6 +5642,9 @@ def solve_f5_challenge_by_reload(driver, timeout=45, f5=True):
                       f"RECHARGEMENT (support ID {_rsid or '?'}) —")
                 print("         le rejet est servi au niveau DOCUMENT (pas dans les réponses XHR) :")
                 print("         F5 a marqué le cookie de session ASM du profil pour cette requête.")
+                hp.notify_alert("REJET F5 « Request Rejected » AU RECHARGEMENT",
+                                f"support ID {_rsid or '?'} — rejet servi au DOCUMENT (pas dans les réponses XHR)",
+                                "le rechargement a reçu la page de refus F5 → nettoyage cookies / reconnexion")
                 try:
                     _ev = hp._f5_evidence(driver)
                     if _ev:
@@ -5621,11 +5661,17 @@ def solve_f5_challenge_by_reload(driver, timeout=45, f5=True):
                     print("      ❌ Page de connexion après rechargement — session expirée, défi non résolu")
                 else:
                     print("      ❌ Page de connexion après rechargement — session expirée")
+                hp.notify_alert("RECHARGEMENT — page de connexion (session expirée)",
+                                f"après rechargement (f5={f5}) — le menu n'est pas revenu, page de connexion")
                 return False
     if f5:
         print(f"      ❌ Défi F5 non résolu après {timeout} s (le menu n'est pas revenu)")
+        hp.notify_alert("DÉFI F5 NON RÉSOLU — rechargement insuffisant",
+                        f"le menu d'accueil n'est pas revenu après {timeout} s")
     else:
         print(f"      ❌ Page rechargée mais le menu d'accueil n'est pas revenu après {timeout} s")
+        hp.notify_alert("RECHARGEMENT INSUFFISANT — accueil non revenu",
+                        f"le menu d'accueil n'est pas revenu après {timeout} s")
     return False
 
 
@@ -6271,9 +6317,13 @@ def ensure_badr_session(driver):
         return
     if _SESSION_RELOGINS['count'] >= 1:
         print("\n🛑 Session BADR expirée une 2e fois — arrêt du run (pas de reconnexion en boucle).")
+        hp.notify_alert("SESSION BADR EXPIRÉE (2e fois) — arrêt du run",
+                        "pas de reconnexion en boucle (une seule par run)", f"page: {_url}")
         raise SystemExit(4)
     _SESSION_RELOGINS['count'] += 1
     print("\n🔐 Session BADR expirée — une seule reconnexion pour ce run, après une pause...")
+    hp.notify_alert("SESSION BADR EXPIRÉE — reconnexion",
+                    f"page de connexion ({_url}) — une seule reconnexion par run")
     hp.long_wait(20, 40, "avant reconnexion")
     if not navigate_and_login(driver):
         print("🛑 Reconnexion BADR impossible — arrêt du run.")
@@ -7344,6 +7394,9 @@ def _wait_sheet_upload_done(driver, since_ms, timeout=90.0, start_grace=6.0):
                     _F5_CHAL['sid'] = sid_ch or None
                     print(f"      🧩 DÉFI JavaScript F5 ASM en réponse à l'upload du Sheet "
                           f"(support ID {sid_ch or f5_challenge_support_id() or '?'})")
+                    hp.notify_alert("DÉFI F5 ASM « Please enable JavaScript… » (upload Sheet)",
+                                    f"support ID {sid_ch or f5_challenge_support_id() or '?'} — réponse à l'upload du Sheet (Phase 2)",
+                                    "défi à résoudre par rechargement complet de la page (script TSPD)")
                 return 'challenge', {"sid": sid_ch or f5_challenge_support_id() or None}
             if f5f:
                 if not f5_challenge_seen():
@@ -7351,6 +7404,9 @@ def _wait_sheet_upload_done(driver, since_ms, timeout=90.0, start_grace=6.0):
                     _F5_CHAL['sid'] = info["sid"] or None
                     print(f"      🧩 DÉFI JavaScript F5 ASM en réponse à l'upload du Sheet "
                           f"(support ID {info['sid'] or '?'})")
+                    hp.notify_alert("DÉFI F5 ASM « Please enable JavaScript… » (upload Sheet)",
+                                    f"support ID {info['sid'] or '?'} — réponse à l'upload du Sheet (Phase 2)",
+                                    "défi à résoudre par rechargement complet de la page (script TSPD)")
                 return 'challenge', {"sid": info["sid"] or f5_challenge_support_id() or None}
             if st == 0 or st == 403 or (200 <= st < 400 and not (h or tl)):
                 try:
@@ -16121,6 +16177,9 @@ def _recover_home_after_f5_rejection(driver, label=""):
         print(f"      🧱 Rejet F5 « {_title2 or 'Request Rejected'} » reçu AU RECHARGEMENT "
               f"(support ID {_sid2 or '?'}) —")
         print("         effacement des cookies du profil (cookie ASM collant) puis page de connexion…")
+        hp.notify_alert("REJET F5 « Request Rejected » AU RECHARGEMENT (retour accueil)",
+                        f"support ID {_sid2 or '?'} — {label or 'reprise'}",
+                        "cookie ASM marqué → effacement des cookies du profil + reconnexion")
         _cleaned = False
         try:
             with hp.tolerate_f5_rejection():
@@ -16184,6 +16243,8 @@ def _run_with_f5_retry(driver, fn, *args, label="", max_retries=None):
                 print("   ❌ Rejet F5 toujours présent après toutes les tentatives — arrêt du run.",
                       flush=True)
                 hp.report_block(reason)   # blocage terminal, comme avant
+            hp.notify_alert("REJET F5 — retour accueil + nouvelle tentative",
+                            f"{label or 'run'} — tentative {attempt}/{max_retries} — {str(reason)[:160]}")
             try:
                 with hp.f5_recovery_scope():
                     recovered = _recover_home_after_f5_rejection(driver, label=label)
