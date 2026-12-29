@@ -4919,6 +4919,15 @@ def wait_for_ui_blocker_disappear(driver, timeout=10):
                 print(f"         ↳ 🧩 DÉFI JavaScript F5 ASM en réponse AJAX — page « Please enable JavaScript… » "
                       f"(support ID {_chal_sid or '?'})")
                 print("            → résolu uniquement par un rechargement complet de la page (script TSPD)")
+            # Verdict + journal complet du voile coincé (logs/badr_stuck_blocker_*.json) : XHR en
+            # attente, compteurs AJAX, dernières XHR — pour savoir si c'est F5, une requête sans
+            # réponse ou un voile orphelin, même quand le défi F5 n'est pas détecté.
+            try:
+                _log_stuck_blocker(blockers, timeout, pending, diag, _chal_sid)
+            except hp.BadrBlocked:
+                raise
+            except Exception as _log_err:
+                print(f"         ⚠️  Journal du blocage non écrit: {_log_err}")
             return False
         hp.sleep(0.3)
 
@@ -5105,8 +5114,12 @@ _STUCK_DIAG_JS = """
 try {
   var now = Date.now(), out = {frame: {}, top: {}};
   function __badrDiag(w, key) {
-    var o = {jq: -1, err: [], res: []};
+    var o = {jq: -1, inf: -1, f5: 0, pf: -1, rs: '', err: [], res: [], x: []};
     try { o.jq = (w && w.jQuery && typeof w.jQuery.active === 'number') ? w.jQuery.active : -1; } catch (e) {}
+    try { o.inf = (w && typeof w.__badrInFlight === 'number') ? w.__badrInFlight : -1; } catch (e) {}
+    try { o.f5 = (w && w.__badrF5) ? Number(w.__badrF5) || 1 : 0; } catch (e) {}
+    try { o.pf = (w && w.PrimeFaces && w.PrimeFaces.ajax && w.PrimeFaces.ajax.Queue && w.PrimeFaces.ajax.Queue.xhrs) ? w.PrimeFaces.ajax.Queue.xhrs.length : -1; } catch (e) {}
+    try { o.rs = (w && w.document) ? String(w.document.readyState || '') : ''; } catch (e) {}
     try {
       var er = (w && w.__badrErr) || [];
       for (var i = Math.max(0, er.length - 4); i < er.length; i++) {
@@ -5123,6 +5136,15 @@ try {
                     u: String(r.u || '').slice(0, 180), s: r.s, n: r.n || 0,
                     bi: String(r.bi || '').slice(0, 120), head: String(r.head || '').slice(0, 420),
                     tail: String(r.tail || '').slice(0, 400)});
+      }
+    } catch (e) {}
+    try {
+      var xs = (w && w.__badrXhr) || [];
+      for (var k = Math.max(0, xs.length - 20); k < xs.length; k++) {
+        var xe = xs[k] || {};
+        o.x.push({age: Math.round((now - (xe.t || now)) / 1000), d: xe.d || 0, m: String(xe.m || 'GET'),
+                  u: String(xe.u || '').slice(0, 180), s: xe.s, n: xe.n || 0, f5: xe.f5 || 0,
+                  bi: String(xe.bi || '').slice(0, 120), top: xe.top ? 1 : 0});
       }
     } catch (e) {}
     out[key] = o;
@@ -5148,6 +5170,202 @@ def _stuck_diag(driver):
     except Exception:
         return {}
     return data if isinstance(data, dict) else {}
+
+
+# ----------------------------------------------------------------------
+# Voile BlockUI coincé : verdict, journal complet et récupération
+# ----------------------------------------------------------------------
+def _stuck_blocker_verdict(diag, pending, chal_sid=None):
+    """Verdict (code, texte) pour un voile BlockUI encore visible après le timeout.
+    code ∈ {'f5', 'xhr', 'inflight', 'veil'}."""
+    diag = diag if isinstance(diag, dict) else {}
+    parts = [diag.get(k) for k in ("frame", "top")]
+    parts = [p for p in parts if isinstance(p, dict)]
+
+    def _max(key, default=-1):
+        vals = []
+        for p in parts:
+            try:
+                v = p.get(key)
+                if v is not None:
+                    vals.append(int(v))
+            except (TypeError, ValueError):
+                pass
+        return max(vals) if vals else default
+
+    if chal_sid is not None or _max("f5", 0) > 0:
+        sid = f" (support ID {chal_sid})" if chal_sid else ""
+        return ("f5", f"DÉFI JavaScript F5 ASM{sid} — page « Please enable JavaScript… » reçue en "
+                      f"réponse AJAX ; seul un rechargement complet de la page règle le voile")
+    if pending:
+        p = max(pending, key=lambda x: x.get("age", 0))
+        return ("xhr", f"requête AJAX envoyée mais JAMAIS terminée ({p.get('m', '?')} "
+                       f"{str(p.get('u') or '')[-70:]} — en attente depuis {p.get('age', 0):.0f} s) : "
+                       f"le serveur BADR n'a pas répondu, le voile BlockUI attend une réponse qui ne vient pas")
+    inf, jq, pf = _max("inf", -1), _max("jq", -1), _max("pf", -1)
+    if inf > 0 or jq > 0 or pf > 0:
+        return ("inflight", f"compteur AJAX bloqué SANS XHR en vol (__badrInFlight={inf}, "
+                            f"jQuery.active={jq}, PrimeFaces.queue={pf}) — une réponse a probablement levé "
+                            f"une erreur JS avant de fermer le voile")
+    return ("veil", "aucune requête AJAX en vol mais voile toujours affiché — voile BlockUI orphelin "
+                    "(réponse JSF absente ou non traitée par PrimeFaces)")
+
+
+def _log_stuck_blocker(blockers, timeout, pending=None, diag=None, chal_sid=None):
+    """Voile BlockUI encore visible après le délai : imprime le verdict et les compteurs AJAX
+    (__badrInFlight, __badrF5, jQuery.active, PrimeFaces.queue, readyState) + les dernières XHR,
+    puis archive l'état complet dans logs/badr_stuck_blocker_AAAA-MM-JJ_HHMMSS.json quand une
+    requête est en cause (XHR en attente, compteur bloqué ou défi F5). Ne lève jamais."""
+    pending = list(pending or [])
+    diag = diag if isinstance(diag, dict) else {}
+    frame = diag.get("frame") if isinstance(diag.get("frame"), dict) else {}
+    top = diag.get("top") if isinstance(diag.get("top"), dict) else {}
+    verdict_code, verdict_txt = _stuck_blocker_verdict(diag, pending, chal_sid)
+
+    def _val(part, key):
+        try:
+            v = part.get(key)
+        except Exception:
+            v = None
+        if v is None or v == "":
+            return "?"
+        if key == "rs":
+            return str(v)
+        try:
+            return str(int(v))
+        except (TypeError, ValueError):
+            return str(v)
+
+    try:
+        print("      🧱 Diagnostic voile coincé :")
+        print("         • compteurs AJAX cadre | top : "
+              f"__badrInFlight={_val(frame, 'inf')} | {_val(top, 'inf')}  "
+              f"__badrF5={_val(frame, 'f5')} | {_val(top, 'f5')}  "
+              f"jQuery.active={_val(frame, 'jq')} | {_val(top, 'jq')}  "
+              f"PrimeFaces.queue={_val(frame, 'pf')} | {_val(top, 'pf')}  "
+              f"readyState={_val(frame, 'rs')} | {_val(top, 'rs')}")
+        print(f"         • voile(s) visible(s) : {'; '.join(str(b) for b in (blockers or []))[:160]}")
+        _oldest = f" (la plus ancienne depuis {max(p.get('age', 0) for p in pending):.0f} s)" if pending else ""
+        print(f"         • XHR en attente : {len(pending)}{_oldest}")
+        xs = []
+        for key in ("frame", "top"):
+            part = diag.get(key)
+            if not isinstance(part, dict):
+                continue
+            for x in (part.get("x") or []):
+                if isinstance(x, dict):
+                    try:
+                        age = float(x.get("age") or 0)
+                    except (TypeError, ValueError):
+                        age = 0.0
+                    xs.append((age, key, x))
+        xs.sort(key=lambda t: t[0])
+        if xs:
+            print(f"         • dernières XHR ({len(xs)}) :")
+            for age, key, x in xs[:12]:
+                ref = ""
+                try:
+                    if int(x.get("f5") or 0):
+                        ref = " [REFUS F5]"
+                except (TypeError, ValueError):
+                    ref = ""
+                bi = f" | {str(x.get('bi'))[:90]}" if x.get("bi") else ""
+                print(f"            · il y a {age:.0f} s ({'top' if key == 'top' else 'cadre'}) : {x.get('m', '?')} "
+                      f"{str(x.get('u') or '')[-90:]} → {x.get('s')} ({x.get('n', 0)} o, {x.get('d', 0)} ms){ref}{bi}")
+        else:
+            print("         • aucune XHR terminée enregistrée (window.__badrXhr vide)")
+        print(f"         🔬 Verdict : {verdict_txt}")
+    except Exception:
+        pass
+
+    try:
+        flagged = bool(pending) or chal_sid is not None
+        for part in (frame, top):
+            for key in ("inf", "f5"):
+                try:
+                    if int(part.get(key) or 0) > 0:
+                        flagged = True
+                except (TypeError, ValueError):
+                    pass
+        if flagged:
+            folder = os.path.join(hp._HERE, hp.CFG.get("log_dir", "logs"))
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, f"badr_stuck_blocker_{datetime.now():%Y-%m-%d_%H%M%S}.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                           "timeout_s": timeout,
+                           "blockers": [str(b) for b in (blockers or [])],
+                           "verdict": {"code": verdict_code, "text": verdict_txt},
+                           "f5_challenge_support_id": chal_sid,
+                           "pending_xhr": pending,
+                           "diag": diag}, f, indent=1, ensure_ascii=False, default=str)
+            print(f"         💾 État complet du blocage: logs/{os.path.basename(path)}")
+    except Exception as _dump_err:
+        print(f"         ⚠️  Fichier de blocage non écrit: {_dump_err}")
+
+
+def _blocker_stuck(driver, min_age=10.0):
+    """True si un voile BlockUI est visible ET que la page est réellement coincée :
+    soit une XHR est en attente depuis au moins `min_age` secondes (le serveur n'a pas
+    répondu), soit plus aucune requête AJAX n'est en vol (__badrInFlight + jQuery.active
+    = 0 : le voile ne partira jamais tout seul). False si aucun voile ou si une requête
+    vient seulement de partir (réponse encore possible)."""
+    try:
+        if not _visible_blockers(driver):
+            return False
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        return False
+    try:
+        pending = _pending_ajax(driver)
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        pending = []
+    if pending:
+        # Une XHR est encore ouverte : coincée seulement si elle attend depuis min_age.
+        return any(p.get("age", 0) >= min_age for p in pending)
+    try:
+        # Aucune XHR en attente : voile orphelin si plus rien n'est en vol.
+        return _ajax_inflight(driver) <= 0
+    except hp.BadrBlocked:
+        raise
+    except Exception:
+        return False
+
+
+def recover_from_stuck_blocker(driver, label="voile BlockUI coincé", timeout=45):
+    """Voile BlockUI coincé (XHR sans réponse ou compteur AJAX bloqué) : recharge le document
+    complet (même remède que le défi F5 — l'état JS de la page est remis à zéro), se reconnecte
+    si la session a expiré, et retourne True si l'accueil BADR (menu) est revenu."""
+    print(f"      ♻️  {label} — rechargement complet de la page (état JS remis à zéro)...")
+    ok = False
+    try:
+        ok = solve_f5_challenge_by_reload(driver, timeout=timeout, f5=False)
+    except hp.BadrBlocked:
+        raise
+    except Exception as e:
+        print(f"      ⚠️  Rechargement: {e}")
+        ok = False
+    if not ok:
+        try:
+            state, _url = _badr_page_state(driver)
+        except Exception:
+            state = 'unknown'
+        if state == 'login':
+            print("      🔐 Page de connexion après rechargement — reconnexion…")
+            ensure_badr_session(driver)
+        try:
+            state, _url = _badr_page_state(driver)
+        except Exception:
+            state = 'unknown'
+        ok = (state == 'home')
+    if ok:
+        print(f"      ✓ Page rechargée — accueil BADR de nouveau opérationnel ({label})")
+    else:
+        print(f"      ❌ Rechargement insuffisant ({label}) — accueil BADR non revenu")
+    return ok
 
 
 # ----------------------------------------------------------------------
@@ -5250,11 +5468,15 @@ def _f5_challenge_probe(driver):
     return True
 
 
-def solve_f5_challenge_by_reload(driver, timeout=45):
-    """Résout le défi JS F5 ASM en rechargeant la page d'accueil (document complet):
-    le script /TSPD/…?type=10 s'exécute, pose le cookie et réaffiche l'application.
-    Retourne True dès que le menu (h3.ui-panelmenu-header) est revenu."""
-    print("      🔄 Rechargement complet de la page pour exécuter le script du défi F5 (TSPD)...")
+def solve_f5_challenge_by_reload(driver, timeout=45, f5=True):
+    """Résout le défi JS F5 ASM (f5=True) — ou un voile BlockUI coincé (f5=False) — en
+    rechargeant la page d'accueil (document complet) : le script /TSPD/…?type=10 s'exécute,
+    pose le cookie et réaffiche l'application. Retourne True dès que le menu
+    (h3.ui-panelmenu-header) est revenu."""
+    if f5:
+        print("      🔄 Rechargement complet de la page pour exécuter le script du défi F5 (TSPD)...")
+    else:
+        print("      🔄 Rechargement complet de la page (voile BlockUI coincé — état JS remis à zéro)...")
     try:
         _accept_open_alerts(driver)
     except Exception:
@@ -5278,7 +5500,10 @@ def solve_f5_challenge_by_reload(driver, timeout=45):
         try:
             if driver.find_elements(By.XPATH, "//h3[contains(@class, 'ui-panelmenu-header')]"):
                 reset_f5_challenge()
-                print(f"      ✓ Défi F5 résolu — page d'accueil rechargée ({time.time() - start:.0f} s)")
+                if f5:
+                    print(f"      ✓ Défi F5 résolu — page d'accueil rechargée ({time.time() - start:.0f} s)")
+                else:
+                    print(f"      ✓ Page rechargée — accueil revenu ({time.time() - start:.0f} s)")
                 return True
         except hp.BadrBlocked:
             raise
@@ -5290,9 +5515,15 @@ def solve_f5_challenge_by_reload(driver, timeout=45):
             except Exception:
                 state = 'unknown'
             if state == 'login':
-                print("      ❌ Page de connexion après rechargement — session expirée, défi non résolu")
+                if f5:
+                    print("      ❌ Page de connexion après rechargement — session expirée, défi non résolu")
+                else:
+                    print("      ❌ Page de connexion après rechargement — session expirée")
                 return False
-    print(f"      ❌ Défi F5 non résolu après {timeout} s (le menu n'est pas revenu)")
+    if f5:
+        print(f"      ❌ Défi F5 non résolu après {timeout} s (le menu n'est pas revenu)")
+    else:
+        print(f"      ❌ Page rechargée mais le menu d'accueil n'est pas revenu après {timeout} s")
     return False
 
 
@@ -5570,6 +5801,38 @@ def upload_annex_file(driver, wait, absolute_path, filename, label, debug_dir=No
             print(f"         🔄 Re-upload {label} (tentative {attempt}/{max_attempts})...")
             hp.backoff_pause(attempt - 1, f"envoi {label}")
             wait_for_ui_blocker_disappear(driver, timeout=8)
+            # Envoi précédent encore en cours (XHR envoyée, sans réponse — DUM 16 du 29/12 :
+            # 111 s) : ne JAMAIS renvoyer le fichier par-dessus (2e envoi pendant que le 1er
+            # est côté serveur → voile BlockUI coincé). On attend la fin de l'envoi précédent
+            # puis on revérifie la liste : s'il a fini par aboutir, pas de 2e envoi.
+            try:
+                _pend = [p for p in _pending_ajax(driver) if p.get("age", 0) >= 3]
+            except hp.BadrBlocked:
+                raise
+            except Exception:
+                _pend = []
+            if _pend:
+                _p0 = _pend[0]
+                print(f"         ⏳ Envoi précédent encore en cours depuis {_p0['age']:.0f} s "
+                      f"({_p0['m']} {_p0['u'][-70:]}) — attente de sa fin (45 s max) avant tout nouvel envoi…")
+                _wait_ajax_idle(driver, timeout=45)
+                try:
+                    _still = [p for p in _pending_ajax(driver) if p.get("age", 0) >= 3]
+                except hp.BadrBlocked:
+                    raise
+                except Exception:
+                    _still = []
+                if _still:
+                    print("         ❌ Envoi précédent TOUJOURS en cours après 45 s — pas de 2e envoi "
+                          "(le serveur BADR n'a pas répondu)")
+                    return False
+                try:
+                    _ok_now, _ = verify_uploaded_files(driver, [filename], timeout=4)
+                except Exception:
+                    _ok_now = False
+                if _ok_now:
+                    print(f"         ✅ {label} confirmé dans la liste après la fin de l'envoi précédent: {filename}")
+                    return True
 
         # Type / référence / date doivent être enregistrés par BADR AVANT l'envoi du fichier
         _ensure_annex_fields_committed(driver, wait)
@@ -5595,7 +5858,10 @@ def upload_annex_file(driver, wait, absolute_path, filename, label, debug_dir=No
         print(f"         ✓ Fichier {label} envoyé (tentative {attempt}): {filename}{size_txt}")
 
         print("         ⏳ Attente fin d'upload...")
-        if wait_for_ui_blocker_disappear(driver, timeout=12):
+        # 30 s (au lieu de 12 s) : BADR a mis 16 s à répondre à l'envoi du LTA (DUM 16, 29/12,
+        # réponse 16009 ms / 12681 o) — l'ancien timeout de 12 s faisait envoyer un 2e envoi
+        # en double pendant que le 1er était encore traité → voile BlockUI coincé.
+        if wait_for_ui_blocker_disappear(driver, timeout=30):
             print("         ✓ Upload terminé (blocker disparu)")
         else:
             print("         ⚠️  Timeout blocker upload")
@@ -5608,7 +5874,7 @@ def upload_annex_file(driver, wait, absolute_path, filename, label, debug_dir=No
                 if btn.is_displayed() and btn.is_enabled() and 'ui-state-disabled' not in (btn.get_attribute('class') or ''):
                     btn.click()
                     print("         ✓ Bouton d'envoi du composant cliqué (fichier en attente)")
-                    wait_for_ui_blocker_disappear(driver, timeout=12)
+                    wait_for_ui_blocker_disappear(driver, timeout=30)
                     hp.sleep(2)
                     break
         except Exception:
@@ -5636,6 +5902,14 @@ def upload_annex_file(driver, wait, absolute_path, filename, label, debug_dir=No
         except Exception as diag_err:
             print(f"         🔎 Diagnostic indisponible: {diag_err}")
 
+    if _blocker_stuck(driver):
+        print(f"         ⚠️  Voile BlockUI coincé après l'upload {label} (XHR sans réponse) — rechargement de la page")
+        try:
+            recover_from_stuck_blocker(driver, label=f"upload {label} bloqué")
+        except hp.BadrBlocked:
+            raise
+        except Exception as _rec_err:
+            print(f"         ⚠️  Récupération après voile coincé: {_rec_err}")
     if debug_dir:
         try:
             stamp = time.strftime("%Y%m%d_%H%M%S")
@@ -5687,7 +5961,7 @@ def verify_uploaded_files(driver, expected_filenames, timeout=15):
                     empty_cells = rows[0].find_elements(By.TAG_NAME, "td")
                     if empty_cells and empty_cells[0].get_attribute("colspan"):
                         # Still empty - wait and retry
-                        _hp.sleep(1)
+                        hp.sleep(1)
                         continue
                 
                 # Collect filenames visible in column 2 (index 1)
@@ -5709,10 +5983,10 @@ def verify_uploaded_files(driver, expected_filenames, timeout=15):
                 if not missing:
                     return True, []
                 
-                _hp.sleep(1)
+                hp.sleep(1)
                 
             except Exception as row_err:
-                _hp.sleep(1)
+                hp.sleep(1)
         
         # Final check after timeout
         try:
@@ -6752,6 +7026,10 @@ def badr_return_to_home(driver, label="Retour à l'accueil"):
             print(f"      ✓ Accueil atteint via le bouton de l'application ({cur_url})")
             return True
         print(f"      ⚠️  Bouton Accueil cliqué mais état inattendu ({state} / {cur_url}) — poursuite")
+        if _blocker_stuck(driver):
+            print("      ⚠️  Voile BlockUI coincé après le clic Accueil (requête sans réponse)")
+            if recover_from_stuck_blocker(driver, label="clic Accueil (voile coincé)"):
+                return True
 
     # Pas de bouton « Accueil » dans ce cadre (ex. formulaire « Créer une déclaration » cf2001,
     # qui n'a que Confirmer/Rétablir) : revenir à la vue accueil cf0 DANS l'iframe, comme le
@@ -6761,6 +7039,15 @@ def badr_return_to_home(driver, label="Retour à l'accueil"):
         state, cur_url = _badr_page_state(driver)
         if state == 'home':
             print("      ✓ Accueil atteint via la vue accueil de l'application (iframe cf0)")
+            return True
+        if _blocker_stuck(driver):
+            print("      ⚠️  Voile BlockUI coincé après le retour accueil (iframe cf0)")
+            if recover_from_stuck_blocker(driver, label="retour accueil (voile coincé)"):
+                return True
+
+    if _blocker_stuck(driver):
+        print("      ⚠️  Accueil non atteint et voile BlockUI coincé — rechargement complet de la page")
+        if recover_from_stuck_blocker(driver, label="accueil non atteint, page bloquée"):
             return True
 
     print("      ⚠️  Accueil non atteint (ni bouton Accueil ni vue accueil cf0) — aucune navigation directe")
@@ -13722,7 +14009,13 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             
             # Stabilisation UI avant le 2e upload
             print("         ⏳ Stabilisation UI...")
-            wait_for_ui_blocker_disappear(driver, timeout=5)
+            if not wait_for_ui_blocker_disappear(driver, timeout=5) and _blocker_stuck(driver):
+                # Voile BlockUI coincé après l'upload (XHR sans réponse — DUM 16 du 29/12) :
+                # ne pas continuer, le voile bloque tous les clics suivants (dropdown FACTURE…).
+                # Rechargement complet → le DUM sera réessayé sur une page saine.
+                print("         ⚠️  Voile bloqué après l'upload LTA (XHR sans réponse) — page bloquée")
+                recover_from_stuck_blocker(driver, label="après upload LTA")
+                return False
             hp.sleep(2)
             print("         ✓ Upload LTA traité, préparation pour le document MN...")
             
@@ -13978,6 +14271,13 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
         else:
             print(f"   ⚠️  Documents manquants dans la liste finale: {final_missing}")
             print(f"   ❌ Impossible de confirmer tous les documents — ARRÊT")
+            return False
+
+        if _blocker_stuck(driver):
+            # Voile BlockUI coincé après l'upload MN (XHR sans réponse) : les 2 documents sont
+            # dans la liste mais la page est bloquée → recharger, DUM réessayé proprement.
+            print("   ⚠️  Voile bloqué après l'upload MN (XHR sans réponse) — page bloquée")
+            recover_from_stuck_blocker(driver, label="après upload MN")
             return False
 
         
