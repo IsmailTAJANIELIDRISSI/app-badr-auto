@@ -48,6 +48,10 @@ DEFAULT_RECIPIENTS = (
     "medafrica.logistics.express@gmail.com",
 )
 
+# Nom de l'application affiché dans chaque alerte (plusieurs apps envoient des alertes :
+# l'objet et le corps du mail disent toujours de quelle app vient l'alerte).
+APP_NAME = "Saisie app"
+
 # Une même alerte (même kind + même détail) deux fois en < 3 s (deux sondes qui voient le
 # même défi) n'envoie qu'un seul e-mail ; au-delà, chaque événement est notifié.
 DEDUPE_S = 3.0
@@ -109,8 +113,9 @@ def _send(kind, detail, context):
         _trace("ECHEC-EMAIL", f"{kind} — config e-mail incomplète (config/email_config.json)")
         return False
     lines = [
-        f"Alerte BADR — {kind}",
+        f"Alerte BADR — {APP_NAME} — {kind}",
         "",
+        f"Application : {APP_NAME}",
         f"Heure    : {datetime.now():%Y-%m-%d %H:%M:%S}",
         f"Machine  : {socket.gethostname()}",
         f"PID      : {os.getpid()}",
@@ -121,10 +126,10 @@ def _send(kind, detail, context):
     lines += [
         "",
         "Journal local : logs/badr_alerts.log (et logs/badr_f5_evidence_*.json / badr_stuck_blocker_*.json)",
-        "— message automatique de l'automatisation BADR (MedAfrica).",
+        f"— message automatique de l'automatisation BADR ({APP_NAME} — MedAfrica).",
     ]
     msg = MIMEText("\n".join(lines), "plain", "utf-8")
-    subject = f"[BADR][ALERTE] {kind}" + (f" — {detail[:90]}" if detail else "")
+    subject = f"[BADR][{APP_NAME}][ALERTE] {kind}" + (f" — {detail[:90]}" if detail else "")
     msg["Subject"] = Header(subject[:240], "utf-8")
     msg["From"] = user
     msg["To"] = ", ".join(to)
@@ -138,7 +143,7 @@ def _send(kind, detail, context):
                 smtp.ehlo()
                 smtp.login(user, password)
                 smtp.sendmail(user, list(to), msg.as_string())
-            _trace("EMAIL-OK", f"{kind} -> {', '.join(to)}")
+            _trace("EMAIL-OK", f"[{APP_NAME}] {kind} -> {', '.join(to)}")
             return True
         except Exception as e:  # réseau, auth, TLS…
             err = f"{type(e).__name__}: {e}"
@@ -186,9 +191,9 @@ def alert(kind, detail="", context=""):
             if len(_recent) > 200:
                 for k in [k for k, v in _recent.items() if now - v > 600]:
                     _recent.pop(k, None)
-        _trace("ALERTE", f"{kind} — {detail}" + (f" | {context}" if context else ""))
+        _trace("ALERTE", f"[{APP_NAME}] {kind} — {detail}" + (f" | {context}" if context else ""))
         try:
-            print(f"📧 Alerte e-mail: {kind} — {detail[:160]}", flush=True)
+            print(f"📧 Alerte e-mail [{APP_NAME}]: {kind} — {detail[:160]}", flush=True)
         except Exception:
             pass
         _ensure_worker()
