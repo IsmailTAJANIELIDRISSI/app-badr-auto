@@ -5285,8 +5285,13 @@ def _log_stuck_blocker(blockers, timeout, pending=None, diag=None, chal_sid=None
                 except (TypeError, ValueError):
                     ref = ""
                 bi = f" | {str(x.get('bi'))[:90]}" if x.get("bi") else ""
+                try:
+                    _ago_end = max(0.0, age - float(x.get("d") or 0) / 1000.0)
+                except (TypeError, ValueError):
+                    _ago_end = 0.0
                 print(f"            · il y a {age:.0f} s ({'top' if key == 'top' else 'cadre'}) : {x.get('m', '?')} "
-                      f"{str(x.get('u') or '')[-90:]} → {x.get('s')} ({x.get('n', 0)} o, {x.get('d', 0)} ms){ref}{bi}")
+                      f"{str(x.get('u') or '')[-90:]} → {x.get('s')} ({x.get('n', 0)} o, {x.get('d', 0)} ms, "
+                      f"fin il y a {_ago_end:.1f} s){ref}{bi}")
         else:
             print("         • aucune XHR terminée enregistrée (window.__badrXhr vide)")
         print(f"         🔬 Verdict : {verdict_txt}")
@@ -5319,12 +5324,19 @@ def _log_stuck_blocker(blockers, timeout, pending=None, diag=None, chal_sid=None
         print(f"         ⚠️  Fichier de blocage non écrit: {_dump_err}")
 
 
-def _blocker_stuck(driver, min_age=10.0):
+def _blocker_stuck(driver, min_age=10.0, settle=1.5):
     """True si un voile BlockUI est visible ET que la page est réellement coincée :
     soit une XHR est en attente depuis au moins `min_age` secondes (le serveur n'a pas
-    répondu), soit plus aucune requête AJAX n'est en vol (__badrInFlight + jQuery.active
-    = 0 : le voile ne partira jamais tout seul). False si aucun voile ou si une requête
-    vient seulement de partir (réponse encore possible)."""
+    répondu), soit plus aucune requête AJAX n'est en vol ET le voile est toujours affiché
+    après la fenêtre de stabilisation `settle`.
+
+    Pourquoi `settle` : le BlockUI PrimeFaces se ferme par un fadeOut jQuery (~400 ms)
+    APRÈS la réponse (ajaxComplete → this.blocker.fadeOut()). Juste après le loadend,
+    __badrInFlight vaut déjà 0 alors que le voile est encore visible le temps de
+    l'animation → l'ancien « plus rien en vol = coincé » déclenchait un faux « voile
+    orphelin » et un rechargement complet juste après l'upload MN (DUM 9, 30/12).
+    False si aucun voile, si une requête vient seulement de partir (réponse encore
+    possible) ou si le voile est en train de se fermer (fadeOut en cours)."""
     try:
         if not _visible_blockers(driver):
             return False
@@ -5342,12 +5354,40 @@ def _blocker_stuck(driver, min_age=10.0):
         # Une XHR est encore ouverte : coincée seulement si elle attend depuis min_age.
         return any(p.get("age", 0) >= min_age for p in pending)
     try:
-        # Aucune XHR en attente : voile orphelin si plus rien n'est en vol.
-        return _ajax_inflight(driver) <= 0
+        if _ajax_inflight(driver) > 0:
+            return False
     except hp.BadrBlocked:
         raise
     except Exception:
         return False
+    # Aucune requête en vol : attendre `settle` s (fadeOut du BlockUI ~400 ms + un éventuel
+    # ajaxSend imminent). S'il n'y a toujours ni voile, ni XHR, ni compteur, c'est un vrai
+    # voile orphelin ; toute activité qui repart = pas coincé.
+    end = time.time() + max(0.0, float(settle))
+    while time.time() < end:
+        time.sleep(0.15)
+        try:
+            if not _visible_blockers(driver):
+                return False
+        except hp.BadrBlocked:
+            raise
+        except Exception:
+            return False
+        try:
+            if _pending_ajax(driver):
+                return False
+        except hp.BadrBlocked:
+            raise
+        except Exception:
+            pass
+        try:
+            if _ajax_inflight(driver) > 0:
+                return False
+        except hp.BadrBlocked:
+            raise
+        except Exception:
+            pass
+    return True
 
 
 def recover_from_stuck_blocker(driver, label="voile BlockUI coincé", timeout=45):
@@ -14431,7 +14471,10 @@ def fill_declaration_form(driver, shipper_name, dum_data, lta_folder_path, lta_r
             print(f"   ❌ Impossible de confirmer tous les documents — ARRÊT")
             return False
 
-        if _blocker_stuck(driver):
+        # Laisser le voile BlockUI se fermer (fadeOut ~400 ms après la réponse de l'upload) :
+        # on ne conclut « coincé » que s'il est ENCORE affiché après l'attente (DUM 9, 30/12 :
+        # le voile était en pleine animation de fermeture → faux « voile orphelin »).
+        if not wait_for_ui_blocker_disappear(driver, timeout=6) and _blocker_stuck(driver):
             # Voile BlockUI coincé après l'upload MN (XHR sans réponse) : les 2 documents sont
             # dans la liste mais la page est bloquée → recharger, DUM réessayé proprement.
             print("   ⚠️  Voile bloqué après l'upload MN (XHR sans réponse) — page bloquée")
